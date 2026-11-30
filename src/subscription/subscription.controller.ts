@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   Patch,
@@ -125,6 +126,19 @@ export class SubscriptionController {
       req.user.userId,
       subscriptionId,
       dto,
+    );
+  }
+
+  @Delete(':id/skip-dates/:skipDateId')
+  async deleteSkipDate(
+    @Req() req: AuthenticatedRequest,
+    @Param('id') subscriptionId: string,
+    @Param('skipDateId') skipDateId: string,
+  ) {
+    return this.subscriptionService.deleteSkipDate(
+      req.user.userId,
+      subscriptionId,
+      skipDateId,
     );
   }
 }

@@ -484,4 +484,40 @@ export class SubscriptionService {
       },
     });
   }
+
+  async deleteSkipDate(
+    userId: string,
+    subscriptionId: string,
+    skipDateId: string,
+  ) {
+    const subscription = await this.prisma.subscription.findUnique({
+      where: {
+        id: subscriptionId,
+      },
+    });
+
+    if (!subscription || subscription.userId !== userId) {
+      throw new NotFoundException(SUBSCRIPTION_MESSAGES.SUBSCRIPTION_NOT_FOUND);
+    }
+
+    const skipDate = await this.prisma.subscriptionSkipDate.findUnique({
+      where: {
+        id: skipDateId,
+      },
+    });
+
+    if (!skipDate || skipDate.subscriptionId !== subscriptionId) {
+      throw new NotFoundException(SUBSCRIPTION_MESSAGES.SKIP_DATE_NOT_FOUND);
+    }
+
+    await this.prisma.subscriptionSkipDate.delete({
+      where: {
+        id: skipDateId,
+      },
+    });
+
+    return {
+      message: SUBSCRIPTION_MESSAGES.SKIP_DATE_DELETED,
+    };
+  }
 }

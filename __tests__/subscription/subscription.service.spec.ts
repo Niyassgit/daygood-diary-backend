@@ -35,6 +35,7 @@ describe('SubscriptionService', () => {
       findUnique: jest.Mock;
       findMany: jest.Mock;
       create: jest.Mock;
+      delete: jest.Mock;
     };
     $transaction: jest.Mock;
   };
@@ -59,6 +60,7 @@ describe('SubscriptionService', () => {
       findUnique: jest.fn(),
       findMany: jest.fn(),
       create: jest.fn(),
+      delete: jest.fn(),
     },
     $transaction: jest.fn(),
   };
@@ -848,6 +850,14 @@ describe('SubscriptionService', () => {
   });
 
   describe('addSkipDate', () => {
+    beforeEach(() => {
+      jest.useFakeTimers().setSystemTime(new Date('2026-11-19T00:00:00.000Z'));
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
     const userId = 'user-123';
     const subscriptionId = 'sub-1';
     const validDto: AddSkipDateDto = {
@@ -1273,6 +1283,164 @@ describe('SubscriptionService', () => {
         new NotFoundException(SUBSCRIPTION_MESSAGES.SUBSCRIPTION_NOT_FOUND),
       );
       expect(prisma.subscriptionSkipDate.findMany).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('deleteSkipDate', () => {
+    const userId = 'user-123';
+    const subscriptionId = 'sub-1';
+    const skipDateId = 'skip-1';
+
+    const mockSubscription = {
+      id: subscriptionId,
+      userId,
+      productId: 'prod-1',
+      status: SubscriptionStatus.ACTIVE,
+      startDate: new Date('2026-10-01T00:00:00.000Z'),
+      endDate: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+
+    const mockSkipDate = {
+      id: skipDateId,
+      subscriptionId,
+      date: new Date('2026-11-25T00:00:00.000Z'),
+      reason: 'Customer not available',
+      createdAt: new Date(),
+    };
+
+    it('should successfully delete a skip date from an ACTIVE subscription', async () => {
+      prisma.subscription.findUnique.mockResolvedValue(mockSubscription);
+      prisma.subscriptionSkipDate.findUnique.mockResolvedValue(mockSkipDate);
+      prisma.subscriptionSkipDate.delete.mockResolvedValue(mockSkipDate);
+
+      const result = await service.deleteSkipDate(
+        userId,
+        subscriptionId,
+        skipDateId,
+      );
+
+      expect(prisma.subscription.findUnique).toHaveBeenCalledWith({
+        where: { id: subscriptionId },
+      });
+      expect(prisma.subscriptionSkipDate.findUnique).toHaveBeenCalledWith({
+        where: { id: skipDateId },
+      });
+      expect(prisma.subscriptionSkipDate.delete).toHaveBeenCalledWith({
+        where: { id: skipDateId },
+      });
+      expect(result).toEqual({
+        message: SUBSCRIPTION_MESSAGES.SKIP_DATE_DELETED,
+      });
+    });
+
+    it('should successfully delete a skip date from a PAUSED subscription', async () => {
+      prisma.subscription.findUnique.mockResolvedValue({
+        ...mockSubscription,
+        status: SubscriptionStatus.PAUSED,
+      });
+      prisma.subscriptionSkipDate.findUnique.mockResolvedValue(mockSkipDate);
+      prisma.subscriptionSkipDate.delete.mockResolvedValue(mockSkipDate);
+
+      const result = await service.deleteSkipDate(
+        userId,
+        subscriptionId,
+        skipDateId,
+      );
+
+      expect(prisma.subscriptionSkipDate.delete).toHaveBeenCalledWith({
+        where: { id: skipDateId },
+      });
+      expect(result).toEqual({
+        message: SUBSCRIPTION_MESSAGES.SKIP_DATE_DELETED,
+      });
+    });
+
+    it('should successfully delete a skip date from a CANCELLED subscription', async () => {
+      prisma.subscription.findUnique.mockResolvedValue({
+        ...mockSubscription,
+        status: SubscriptionStatus.CANCELLED,
+      });
+      prisma.subscriptionSkipDate.findUnique.mockResolvedValue(mockSkipDate);
+      prisma.subscriptionSkipDate.delete.mockResolvedValue(mockSkipDate);
+
+      const result = await service.deleteSkipDate(
+        userId,
+        subscriptionId,
+        skipDateId,
+      );
+
+      expect(prisma.subscriptionSkipDate.delete).toHaveBeenCalledWith({
+        where: { id: skipDateId },
+      });
+      expect(result).toEqual({
+        message: SUBSCRIPTION_MESSAGES.SKIP_DATE_DELETED,
+      });
+    });
+
+    it('should throw NotFoundException if subscription does not exist', async () => {
+      prisma.subscription.findUnique.mockResolvedValue(null);
+
+      await expect(
+        service.deleteSkipDate(userId, 'non-existent-sub', skipDateId),
+      ).rejects.toThrow(
+        new NotFoundException(SUBSCRIPTION_MESSAGES.SUBSCRIPTION_NOT_FOUND),
+      );
+      expect(prisma.subscriptionSkipDate.delete).not.toHaveBeenCalled();
+    });
+
+    it('should throw NotFoundException if subscription belongs to another user', async () => {
+      prisma.subscription.findUnique.mockResolvedValue({
+        ...mockSubscription,
+        userId: 'other-user',
+      });
+
+      await expect(
+        service.deleteSkipDate(userId, subscriptionId, skipDateId),
+      ).rejects.toThrow(
+        new NotFoundException(SUBSCRIPTION_MESSAGES.SUBSCRIPTION_NOT_FOUND),
+      );
+      expect(prisma.subscriptionSkipDate.delete).not.toHaveBeenCalled();
+    });
+
+    it('should throw NotFoundException if skip date does not exist', async () => {
+      prisma.subscription.findUnique.mockResolvedValue(mockSubscription);
+      prisma.subscriptionSkipDate.findUnique.mockResolvedValue(null);
+
+      await expect(
+        service.deleteSkipDate(userId, subscriptionId, 'non-existent-skip'),
+      ).rejects.toThrow(
+        new NotFoundException(SUBSCRIPTION_MESSAGES.SKIP_DATE_NOT_FOUND),
+      );
+      expect(prisma.subscriptionSkipDate.delete).not.toHaveBeenCalled();
+    });
+
+    it('should throw NotFoundException if skip date belongs to a different subscription', async () => {
+      prisma.subscription.findUnique.mockResolvedValue(mockSubscription);
+      prisma.subscriptionSkipDate.findUnique.mockResolvedValue({
+        ...mockSkipDate,
+        subscriptionId: 'other-sub',
+      });
+
+      await expect(
+        service.deleteSkipDate(userId, subscriptionId, skipDateId),
+      ).rejects.toThrow(
+        new NotFoundException(SUBSCRIPTION_MESSAGES.SKIP_DATE_NOT_FOUND),
+      );
+      expect(prisma.subscriptionSkipDate.delete).not.toHaveBeenCalled();
+    });
+
+    it('should confirm that weekly schedule and subscription status remain unchanged', async () => {
+      prisma.subscription.findUnique.mockResolvedValue(mockSubscription);
+      prisma.subscriptionSkipDate.findUnique.mockResolvedValue(mockSkipDate);
+      prisma.subscriptionSkipDate.delete.mockResolvedValue(mockSkipDate);
+
+      await service.deleteSkipDate(userId, subscriptionId, skipDateId);
+
+      expect(prisma.subscriptionSchedule.deleteMany).not.toHaveBeenCalled();
+      expect(prisma.subscriptionSchedule.createMany).not.toHaveBeenCalled();
+      expect(prisma.subscription.update).not.toHaveBeenCalled();
     });
   });
 });

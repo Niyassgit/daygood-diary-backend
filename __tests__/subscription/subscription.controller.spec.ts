@@ -21,6 +21,7 @@ describe('SubscriptionController', () => {
     cancel: jest.Mock;
     addSkipDate: jest.Mock;
     getSkipDates: jest.Mock;
+    deleteSkipDate: jest.Mock;
   };
 
   const mockSubscriptionService = {
@@ -35,6 +36,7 @@ describe('SubscriptionController', () => {
     cancel: jest.fn(),
     addSkipDate: jest.fn(),
     getSkipDates: jest.fn(),
+    deleteSkipDate: jest.fn(),
   };
 
   const mockRequest = {
@@ -429,6 +431,101 @@ describe('SubscriptionController', () => {
       ).rejects.toThrow(
         new BadRequestException(SUBSCRIPTION_MESSAGES.DUPLICATE_SKIP_DATE),
       );
+    });
+  });
+
+  describe('deleteSkipDate', () => {
+    it('should successfully delete a skip date and delegate to service.deleteSkipDate', async () => {
+      const mockResult = {
+        message: SUBSCRIPTION_MESSAGES.SKIP_DATE_DELETED,
+      };
+      service.deleteSkipDate.mockResolvedValue(mockResult);
+
+      const result = await controller.deleteSkipDate(
+        mockRequest,
+        'sub-1',
+        'skip-1',
+      );
+
+      expect(service.deleteSkipDate).toHaveBeenCalledWith(
+        'user-123',
+        'sub-1',
+        'skip-1',
+      );
+      expect(result).toEqual(mockResult);
+    });
+
+    it('should propagate NotFoundException when subscription is not found', async () => {
+      service.deleteSkipDate.mockRejectedValue(
+        new NotFoundException(SUBSCRIPTION_MESSAGES.SUBSCRIPTION_NOT_FOUND),
+      );
+
+      await expect(
+        controller.deleteSkipDate(mockRequest, 'non-existent', 'skip-1'),
+      ).rejects.toThrow(
+        new NotFoundException(SUBSCRIPTION_MESSAGES.SUBSCRIPTION_NOT_FOUND),
+      );
+      expect(service.deleteSkipDate).toHaveBeenCalledWith(
+        'user-123',
+        'non-existent',
+        'skip-1',
+      );
+    });
+
+    it('should propagate NotFoundException when subscription belongs to another user', async () => {
+      service.deleteSkipDate.mockRejectedValue(
+        new NotFoundException(SUBSCRIPTION_MESSAGES.SUBSCRIPTION_NOT_FOUND),
+      );
+
+      await expect(
+        controller.deleteSkipDate(mockRequest, 'other-sub', 'skip-1'),
+      ).rejects.toThrow(
+        new NotFoundException(SUBSCRIPTION_MESSAGES.SUBSCRIPTION_NOT_FOUND),
+      );
+    });
+
+    it('should propagate NotFoundException when skip date is not found', async () => {
+      service.deleteSkipDate.mockRejectedValue(
+        new NotFoundException(SUBSCRIPTION_MESSAGES.SKIP_DATE_NOT_FOUND),
+      );
+
+      await expect(
+        controller.deleteSkipDate(mockRequest, 'sub-1', 'non-existent-skip'),
+      ).rejects.toThrow(
+        new NotFoundException(SUBSCRIPTION_MESSAGES.SKIP_DATE_NOT_FOUND),
+      );
+      expect(service.deleteSkipDate).toHaveBeenCalledWith(
+        'user-123',
+        'sub-1',
+        'non-existent-skip',
+      );
+    });
+
+    it('should propagate NotFoundException when skip date belongs to a different subscription', async () => {
+      service.deleteSkipDate.mockRejectedValue(
+        new NotFoundException(SUBSCRIPTION_MESSAGES.SKIP_DATE_NOT_FOUND),
+      );
+
+      await expect(
+        controller.deleteSkipDate(mockRequest, 'sub-1', 'other-sub-skip'),
+      ).rejects.toThrow(
+        new NotFoundException(SUBSCRIPTION_MESSAGES.SKIP_DATE_NOT_FOUND),
+      );
+    });
+
+    it('should allow deletion for ACTIVE, PAUSED, and CANCELLED subscriptions', async () => {
+      const mockResult = {
+        message: SUBSCRIPTION_MESSAGES.SKIP_DATE_DELETED,
+      };
+      service.deleteSkipDate.mockResolvedValue(mockResult);
+
+      const result = await controller.deleteSkipDate(
+        mockRequest,
+        'sub-1',
+        'skip-1',
+      );
+
+      expect(result).toEqual(mockResult);
     });
   });
 });

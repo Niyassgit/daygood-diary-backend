@@ -26,6 +26,8 @@ const SUBSCRIPTION_MESSAGES = {
   DATE_NOT_IN_SCHEDULE:
     'Skip date does not correspond to a scheduled delivery day',
   DUPLICATE_SKIP_DATE: 'Skip date already exists for this subscription',
+  SKIP_DATE_NOT_FOUND: 'Skip date not found',
+  SKIP_DATE_DELETED: 'Skip date deleted successfully',
 };
 
 export default SUBSCRIPTION_MESSAGES;

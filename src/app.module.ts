@@ -11,6 +11,7 @@ import { CustomerModule } from './customer/customer.module';
 import { ProductModule } from './product/product.module';
 import { CategoryModule } from './category/category.module';
 import { SubscriptionModule } from './subscription/subscription.module';
+import { DeliveryModule } from './delivery/delivery.module';
 
 @Module({
   imports: [
@@ -38,6 +39,8 @@ import { SubscriptionModule } from './subscription/subscription.module';
     CategoryModule,
 
     SubscriptionModule,
+
+    DeliveryModule,
   ],
 })
 export class AppModule {}

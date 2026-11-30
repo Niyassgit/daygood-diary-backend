@@ -156,7 +156,6 @@ model Subscription {
   schedules  SubscriptionSchedule[]
   skipDates  SubscriptionSkipDate[]
   deliveries Delivery[]
-  deliveries Delivery[]
 
   @@index([userId])
   @@index([productId])

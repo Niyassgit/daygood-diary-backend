@@ -8,6 +8,7 @@ import {
   SubscriptionStatus,
 } from '@prisma/client';
 import { PrismaService } from 'src/prisma/prisma.service';
+import { toCalendarDateString } from 'src/common/utils/date.util';
 import { GenerateDeliveryDto } from '../dto/generate-delivery.dto';
 
 export const DAY_OF_WEEK_MAP: Record<number, DayOfWeek> = {
@@ -33,19 +34,6 @@ export function getTomorrowInKolkata(baseDate = new Date()): string {
   return formatter.format(tomorrowUtc);
 }
 
-export function toCalendarDateString(
-  date: Date | string,
-  timeZone = 'Asia/Kolkata',
-): string {
-  const d = typeof date === 'string' ? new Date(date) : date;
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(d);
-}
-
 export interface SkippedSubscriptionDetail {
   subscriptionId: string;
   reason: string;
@@ -68,19 +56,19 @@ export interface DeliveryGenerationSummary {
 export class DeliveryGeneratorService {
   constructor(private readonly prisma: PrismaService) {}
 
- async generate(
-  dto?: GenerateDeliveryDto,
-): Promise<DeliveryGenerationSummary> {
-  let targetDateStr: string;
+  async generate(
+    dto?: GenerateDeliveryDto,
+  ): Promise<DeliveryGenerationSummary> {
+    let targetDateStr: string;
 
-  if (dto?.date !== undefined) {
-    if (typeof dto.date !== 'string') {
-      throw new BadRequestException('Date must be in YYYY-MM-DD format');
+    if (dto?.date !== undefined) {
+      if (typeof dto.date !== 'string') {
+        throw new BadRequestException('Date must be in YYYY-MM-DD format');
+      }
+      targetDateStr = dto.date;
+    } else {
+      targetDateStr = getTomorrowInKolkata();
     }
-    targetDateStr = dto.date;
-  } else {
-    targetDateStr = getTomorrowInKolkata();
-  }
 
     const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(targetDateStr);
     if (!match) {

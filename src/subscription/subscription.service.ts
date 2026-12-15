@@ -7,6 +7,7 @@ import { DayOfWeek, Prisma, SubscriptionStatus } from '@prisma/client';
 import { PrismaService } from 'src/prisma/prisma.service';
 import { CreateSubscriptionDto } from './dto/create-subscription.dto';
 import SUBSCRIPTION_MESSAGES from 'src/common/constants/subscription.message';
+import { toCalendarDateString } from 'src/common/utils/date.util';
 import { UpdateSubscriptionDto } from './dto/update-subscription.dto';
 import { UpdateSubscriptionScheduleDto } from './dto/update-subscription-schedule.dto';
 import { AddSkipDateDto } from './dto/add-skip-date.dto';
@@ -20,19 +21,6 @@ const DAY_OF_WEEK_MAP: Record<number, DayOfWeek> = {
   5: DayOfWeek.FRIDAY,
   6: DayOfWeek.SATURDAY,
 };
-
-function toCalendarDateString(
-  date: Date | string,
-  timeZone = 'Asia/Kolkata',
-): string {
-  const d = typeof date === 'string' ? new Date(date) : date;
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(d);
-}
 
 @Injectable()
 export class SubscriptionService {

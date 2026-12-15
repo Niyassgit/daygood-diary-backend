@@ -4,7 +4,8 @@ import { DeliveryService } from './delivery/delivery.service';
 import { DeliveryController } from './delivery.controller';
 
 @Module({
+  controllers: [DeliveryController],
   providers: [DeliveryGeneratorService, DeliveryService],
-  controllers: [DeliveryController]
+  exports: [DeliveryGeneratorService, DeliveryService],
 })
 export class DeliveryModule {}

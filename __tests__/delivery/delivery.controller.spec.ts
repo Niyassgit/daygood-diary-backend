@@ -1,5 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { DeliveryStatus, UserRole } from '@prisma/client';
 import { AccessTokenGuard } from 'src/auth/guards/access-token.guard';
 import { RolesGuard } from 'src/auth/guards/roles.guard';
@@ -11,11 +11,15 @@ import {
   DeliveryGeneratorService,
 } from 'src/delivery/delivery-generator/delivery-generator.service';
 import {
+  AdminDeliveryItem,
   DeliveryService,
+  PaginatedAdminDeliveries,
   PaginatedCustomerDeliveries,
 } from 'src/delivery/delivery/delivery.service';
+import { AdminDeliveryQueryDto } from 'src/delivery/dto/admin-delivery-query.dto';
 import { CustomerDeliveryQueryDto } from 'src/delivery/dto/customer-delivery-query.dto';
 import { GenerateDeliveryDto } from 'src/delivery/dto/generate-delivery.dto';
+import { UpdateDeliveryDto } from 'src/delivery/dto/update-delivery.dto';
 
 describe('DeliveryController', () => {
   let controller: DeliveryController;
@@ -33,6 +37,15 @@ describe('DeliveryController', () => {
     getPreviousDeliveries: jest.Mock<
       Promise<PaginatedCustomerDeliveries>,
       [string, CustomerDeliveryQueryDto?]
+    >;
+    getAdminDeliveries: jest.Mock<
+      Promise<PaginatedAdminDeliveries>,
+      [AdminDeliveryQueryDto?]
+    >;
+    getDeliveryById: jest.Mock<Promise<AdminDeliveryItem>, [string]>;
+    updateDelivery: jest.Mock<
+      Promise<AdminDeliveryItem>,
+      [string, UpdateDeliveryDto]
     >;
   };
 
@@ -57,6 +70,15 @@ describe('DeliveryController', () => {
       Promise<PaginatedCustomerDeliveries>,
       [string, CustomerDeliveryQueryDto?]
     >;
+    getAdminDeliveries: jest.Mock<
+      Promise<PaginatedAdminDeliveries>,
+      [AdminDeliveryQueryDto?]
+    >;
+    getDeliveryById: jest.Mock<Promise<AdminDeliveryItem>, [string]>;
+    updateDelivery: jest.Mock<
+      Promise<AdminDeliveryItem>,
+      [string, UpdateDeliveryDto]
+    >;
   } = {
     getUpcomingDeliveries: jest.fn<
       Promise<PaginatedCustomerDeliveries>,
@@ -65,6 +87,15 @@ describe('DeliveryController', () => {
     getPreviousDeliveries: jest.fn<
       Promise<PaginatedCustomerDeliveries>,
       [string, CustomerDeliveryQueryDto?]
+    >(),
+    getAdminDeliveries: jest.fn<
+      Promise<PaginatedAdminDeliveries>,
+      [AdminDeliveryQueryDto?]
+    >(),
+    getDeliveryById: jest.fn<Promise<AdminDeliveryItem>, [string]>(),
+    updateDelivery: jest.fn<
+      Promise<AdminDeliveryItem>,
+      [string, UpdateDeliveryDto]
     >(),
   };
 
@@ -235,6 +266,83 @@ describe('DeliveryController', () => {
     });
   });
 
+  describe('admin delivery endpoints', () => {
+    const mockAdminDeliveryItem: AdminDeliveryItem = {
+      ...mockPaginatedDeliveries.data[0],
+      customer: {
+        id: 'user-123',
+        name: 'Niyas',
+        phone: '+919876543210',
+        email: 'niyas@example.com',
+      },
+    };
+
+    const mockPaginatedAdminDeliveries: PaginatedAdminDeliveries = {
+      data: [mockAdminDeliveryItem],
+      meta: {
+        page: 1,
+        limit: 10,
+        total: 1,
+        totalPages: 1,
+      },
+    };
+
+    it('findAll should delegate to deliveryService.getAdminDeliveries with query', async () => {
+      const query: AdminDeliveryQueryDto = {
+        page: 1,
+        limit: 10,
+        date: '2026-12-16',
+        status: DeliveryStatus.PENDING,
+      };
+      deliveryService.getAdminDeliveries.mockResolvedValue(
+        mockPaginatedAdminDeliveries,
+      );
+
+      const result = await controller.findAll(query);
+
+      expect(deliveryService.getAdminDeliveries).toHaveBeenCalledWith(query);
+      expect(result).toEqual(mockPaginatedAdminDeliveries);
+    });
+
+    it('findOne should delegate to deliveryService.getDeliveryById with id', async () => {
+      deliveryService.getDeliveryById.mockResolvedValue(mockAdminDeliveryItem);
+
+      const result = await controller.findOne('del-1');
+
+      expect(deliveryService.getDeliveryById).toHaveBeenCalledWith('del-1');
+      expect(result).toEqual(mockAdminDeliveryItem);
+    });
+
+    it('findOne should propagate NotFoundException', async () => {
+      deliveryService.getDeliveryById.mockRejectedValue(
+        new NotFoundException('Delivery not found'),
+      );
+
+      await expect(controller.findOne('missing-id')).rejects.toThrow(
+        new NotFoundException('Delivery not found'),
+      );
+    });
+
+    it('update should delegate to deliveryService.updateDelivery with id and dto', async () => {
+      const dto: UpdateDeliveryDto = {
+        status: DeliveryStatus.DELIVERED,
+        notes: 'Left at front door',
+      };
+      const updatedItem: AdminDeliveryItem = {
+        ...mockAdminDeliveryItem,
+        status: DeliveryStatus.DELIVERED,
+        notes: 'Left at front door',
+        deliveredAt: new Date('2026-12-16T01:30:00.000Z'),
+      };
+      deliveryService.updateDelivery.mockResolvedValue(updatedItem);
+
+      const result = await controller.update('del-1', dto);
+
+      expect(deliveryService.updateDelivery).toHaveBeenCalledWith('del-1', dto);
+      expect(result).toEqual(updatedItem);
+    });
+  });
+
   describe('guards and metadata', () => {
     it('should have AccessTokenGuard and RolesGuard applied to controller', () => {
       const guards = Reflect.getMetadata(
@@ -246,13 +354,20 @@ describe('DeliveryController', () => {
       expect(guards).toContain(RolesGuard);
     });
 
-    it('should have ADMIN and SUPER_ADMIN roles applied to generate endpoint', () => {
-      const generateMethod = Object.getOwnPropertyDescriptor(
-        DeliveryController.prototype,
+    it('should have ADMIN and SUPER_ADMIN roles applied to generate, findAll, findOne, and update endpoints', () => {
+      for (const methodName of [
         'generate',
-      )?.value as object;
-      const roles = Reflect.getMetadata(ROLES_KEY, generateMethod) as unknown;
-      expect(roles).toEqual([UserRole.ADMIN, UserRole.SUPER_ADMIN]);
+        'findAll',
+        'findOne',
+        'update',
+      ] as const) {
+        const method = Object.getOwnPropertyDescriptor(
+          DeliveryController.prototype,
+          methodName,
+        )?.value as object;
+        const roles = Reflect.getMetadata(ROLES_KEY, method) as unknown;
+        expect(roles).toEqual([UserRole.ADMIN, UserRole.SUPER_ADMIN]);
+      }
     });
 
     it('should not apply @Roles metadata to getUpcoming or getPrevious endpoints', () => {
@@ -267,6 +382,18 @@ describe('DeliveryController', () => {
 
       expect(Reflect.getMetadata(ROLES_KEY, getUpcomingMethod)).toBeUndefined();
       expect(Reflect.getMetadata(ROLES_KEY, getPreviousMethod)).toBeUndefined();
+    });
+
+    it('should declare upcoming and previous routes before :id route', () => {
+      const prototypeMethods = Object.getOwnPropertyNames(
+        DeliveryController.prototype,
+      );
+      expect(prototypeMethods.indexOf('getUpcoming')).toBeLessThan(
+        prototypeMethods.indexOf('findOne'),
+      );
+      expect(prototypeMethods.indexOf('getPrevious')).toBeLessThan(
+        prototypeMethods.indexOf('findOne'),
+      );
     });
   });
 });

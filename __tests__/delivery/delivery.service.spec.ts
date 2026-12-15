@@ -1,10 +1,14 @@
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { Delivery, DeliveryStatus } from '@prisma/client';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
+import { DELIVERY_MESSAGES } from 'src/common/constants/delivery.messages';
 import { PrismaService } from 'src/prisma/prisma.service';
 import { DeliveryService } from 'src/delivery/delivery/delivery.service';
+import { AdminDeliveryQueryDto } from 'src/delivery/dto/admin-delivery-query.dto';
 import { CustomerDeliveryQueryDto } from 'src/delivery/dto/customer-delivery-query.dto';
+import { UpdateDeliveryDto } from 'src/delivery/dto/update-delivery.dto';
 
 function makeDelivery(overrides: Partial<Delivery> = {}): Delivery {
   return {
@@ -30,6 +34,20 @@ function makeDelivery(overrides: Partial<Delivery> = {}): Delivery {
   };
 }
 
+function makeDeliveryWithCustomer(overrides: Partial<Delivery> = {}) {
+  return {
+    ...makeDelivery(overrides),
+    subscription: {
+      user: {
+        id: 'user-123',
+        name: 'Niyas',
+        phone: '+919876543210',
+        email: 'niyas@example.com',
+      },
+    },
+  };
+}
+
 describe('DeliveryService', () => {
   let service: DeliveryService;
   let prisma: {
@@ -37,17 +55,32 @@ describe('DeliveryService', () => {
     delivery: {
       findMany: jest.Mock;
       count: jest.Mock;
+      findUnique: jest.Mock;
+      update: jest.Mock;
     };
   };
 
+  const mockDeliveryDelegate = {
+    findMany: jest.fn(),
+    count: jest.fn(),
+    findUnique: jest.fn(),
+    update: jest.fn(),
+  };
+
   const mockPrismaService = {
-    $transaction: jest.fn((queries: Promise<unknown>[]) =>
-      Promise.all(queries),
+    $transaction: jest.fn(
+      (
+        input:
+          | Promise<unknown>[]
+          | ((tx: { delivery: typeof mockDeliveryDelegate }) => unknown),
+      ) => {
+        if (typeof input === 'function') {
+          return input({ delivery: mockDeliveryDelegate });
+        }
+        return Promise.all(input);
+      },
     ),
-    delivery: {
-      findMany: jest.fn(),
-      count: jest.fn(),
-    },
+    delivery: mockDeliveryDelegate,
   };
 
   beforeEach(async () => {
@@ -454,6 +487,498 @@ describe('DeliveryService', () => {
         limit: 'abc',
       });
       expect(await validate(nonInteger)).toHaveLength(2);
+    });
+  });
+
+  describe('getAdminDeliveries', () => {
+    const expectedAdminInclude = {
+      subscription: {
+        select: {
+          user: {
+            select: {
+              id: true,
+              name: true,
+              phone: true,
+              email: true,
+            },
+          },
+        },
+      },
+    };
+
+    it('should list deliveries with default pagination, descending sort, address snapshot, and safe customer summary', async () => {
+      const record = makeDeliveryWithCustomer();
+      prisma.delivery.findMany.mockResolvedValue([record]);
+      prisma.delivery.count.mockResolvedValue(1);
+
+      const result = await service.getAdminDeliveries();
+
+      expect(prisma.delivery.findMany).toHaveBeenCalledWith({
+        where: {},
+        skip: 0,
+        take: 10,
+        orderBy: [{ date: 'desc' }, { createdAt: 'desc' }],
+        include: expectedAdminInclude,
+      });
+      expect(prisma.delivery.count).toHaveBeenCalledWith({ where: {} });
+      expect(result).toEqual({
+        data: [
+          {
+            id: 'del-1',
+            subscriptionId: 'sub-1',
+            date: '2026-12-16',
+            productName: 'Farm Fresh Cow Milk',
+            quantity: 2,
+            status: DeliveryStatus.PENDING,
+            notes: null,
+            address: {
+              addressId: 'addr-1',
+              line1: '123 Palm Grove',
+              line2: 'Apartment 4B',
+              city: 'Kochi',
+              state: 'Kerala',
+              pincode: '682001',
+              latitude: 9.9312,
+              longitude: 76.2673,
+            },
+            customer: {
+              id: 'user-123',
+              name: 'Niyas',
+              phone: '+919876543210',
+              email: 'niyas@example.com',
+            },
+            deliveredAt: null,
+            createdAt: record.createdAt,
+            updatedAt: record.updatedAt,
+          },
+        ],
+        meta: {
+          page: 1,
+          limit: 10,
+          total: 1,
+          totalPages: 1,
+        },
+      });
+    });
+
+    it('should filter by date only', async () => {
+      prisma.delivery.findMany.mockResolvedValue([]);
+      prisma.delivery.count.mockResolvedValue(0);
+
+      await service.getAdminDeliveries({ date: '2026-12-16' });
+
+      expect(prisma.delivery.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { date: new Date('2026-12-16T00:00:00.000Z') },
+        }),
+      );
+    });
+
+    it('should filter by status only', async () => {
+      prisma.delivery.findMany.mockResolvedValue([]);
+      prisma.delivery.count.mockResolvedValue(0);
+
+      await service.getAdminDeliveries({
+        status: DeliveryStatus.OUT_FOR_DELIVERY,
+      });
+
+      expect(prisma.delivery.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { status: DeliveryStatus.OUT_FOR_DELIVERY },
+        }),
+      );
+    });
+
+    it('should filter by combined date and status with custom pagination', async () => {
+      prisma.delivery.findMany.mockResolvedValue([makeDeliveryWithCustomer()]);
+      prisma.delivery.count.mockResolvedValue(23);
+
+      const result = await service.getAdminDeliveries({
+        page: 3,
+        limit: 5,
+        date: '2026-12-16',
+        status: DeliveryStatus.DELIVERED,
+      });
+
+      expect(prisma.delivery.findMany).toHaveBeenCalledWith({
+        where: {
+          date: new Date('2026-12-16T00:00:00.000Z'),
+          status: DeliveryStatus.DELIVERED,
+        },
+        skip: 10,
+        take: 5,
+        orderBy: [{ date: 'desc' }, { createdAt: 'desc' }],
+        include: expectedAdminInclude,
+      });
+      expect(result.meta).toEqual({
+        page: 3,
+        limit: 5,
+        total: 23,
+        totalPages: 5,
+      });
+    });
+
+    it('should return empty data and zero totals when no deliveries match', async () => {
+      prisma.delivery.findMany.mockResolvedValue([]);
+      prisma.delivery.count.mockResolvedValue(0);
+
+      const result = await service.getAdminDeliveries({
+        date: '2026-12-25',
+      });
+
+      expect(result).toEqual({
+        data: [],
+        meta: {
+          page: 1,
+          limit: 10,
+          total: 0,
+          totalPages: 0,
+        },
+      });
+    });
+  });
+
+  describe('getDeliveryById', () => {
+    it('should return mapped delivery with customer summary and address snapshot', async () => {
+      const record = makeDeliveryWithCustomer({
+        status: DeliveryStatus.DELIVERED,
+        deliveredAt: new Date('2026-12-16T02:00:00.000Z'),
+        notes: 'Delivered at porch',
+      });
+      prisma.delivery.findUnique.mockResolvedValue(record);
+
+      const result = await service.getDeliveryById('del-1');
+
+      expect(prisma.delivery.findUnique).toHaveBeenCalledWith({
+        where: { id: 'del-1' },
+        include: {
+          subscription: {
+            select: {
+              user: {
+                select: {
+                  id: true,
+                  name: true,
+                  phone: true,
+                  email: true,
+                },
+              },
+            },
+          },
+        },
+      });
+      expect(result.customer).toEqual({
+        id: 'user-123',
+        name: 'Niyas',
+        phone: '+919876543210',
+        email: 'niyas@example.com',
+      });
+      expect(result.notes).toBe('Delivered at porch');
+    });
+
+    it('should throw NotFoundException when delivery does not exist', async () => {
+      prisma.delivery.findUnique.mockResolvedValue(null);
+
+      await expect(service.getDeliveryById('missing-id')).rejects.toThrow(
+        new NotFoundException(DELIVERY_MESSAGES.DELIVERY_NOT_FOUND),
+      );
+    });
+  });
+
+  describe('updateDelivery', () => {
+    it('should reject an empty update payload before touching Prisma', async () => {
+      await expect(service.updateDelivery('del-1', {})).rejects.toThrow(
+        new BadRequestException(DELIVERY_MESSAGES.EMPTY_UPDATE_PAYLOAD),
+      );
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('should throw NotFoundException when delivery does not exist', async () => {
+      prisma.delivery.findUnique.mockResolvedValue(null);
+
+      await expect(
+        service.updateDelivery('missing-id', {
+          status: DeliveryStatus.OUT_FOR_DELIVERY,
+        }),
+      ).rejects.toThrow(
+        new NotFoundException(DELIVERY_MESSAGES.DELIVERY_NOT_FOUND),
+      );
+    });
+
+    it.each([
+      [DeliveryStatus.PENDING, DeliveryStatus.OUT_FOR_DELIVERY, false],
+      [DeliveryStatus.PENDING, DeliveryStatus.DELIVERED, true],
+      [DeliveryStatus.PENDING, DeliveryStatus.MISSED, false],
+      [DeliveryStatus.PENDING, DeliveryStatus.CANCELLED, false],
+      [DeliveryStatus.OUT_FOR_DELIVERY, DeliveryStatus.DELIVERED, true],
+      [DeliveryStatus.OUT_FOR_DELIVERY, DeliveryStatus.MISSED, false],
+      [DeliveryStatus.OUT_FOR_DELIVERY, DeliveryStatus.CANCELLED, false],
+    ])(
+      'should allow transition %s -> %s and manage deliveredAt properly',
+      async (fromStatus, toStatus, shouldSetDeliveredAt) => {
+        const fixedNow = new Date('2026-12-16T02:15:00.000Z');
+        jest.useFakeTimers().setSystemTime(fixedNow);
+
+        prisma.delivery.findUnique.mockResolvedValue(
+          makeDelivery({ status: fromStatus }),
+        );
+        prisma.delivery.update.mockResolvedValue(
+          makeDeliveryWithCustomer({
+            status: toStatus,
+            deliveredAt: shouldSetDeliveredAt ? fixedNow : null,
+          }),
+        );
+
+        const result = await service.updateDelivery('del-1', {
+          status: toStatus,
+        });
+
+        const [updateArgs] = prisma.delivery.update.mock.calls[0] as [
+          {
+            where: { id: string };
+            data: Record<string, unknown>;
+          },
+        ];
+
+        expect(updateArgs.where).toEqual({ id: 'del-1' });
+        expect(updateArgs.data).toEqual({
+          status: toStatus,
+          ...(shouldSetDeliveredAt && { deliveredAt: fixedNow }),
+        });
+        expect(Object.keys(updateArgs.data)).not.toEqual(
+          expect.arrayContaining([
+            'subscriptionId',
+            'date',
+            'quantity',
+            'productName',
+            'addressId',
+            'addressLine1',
+          ]),
+        );
+        expect(result.status).toBe(toStatus);
+        expect(result.deliveredAt).toEqual(
+          shouldSetDeliveredAt ? fixedNow : null,
+        );
+      },
+    );
+
+    it('should reject OUT_FOR_DELIVERY -> PENDING as invalid transition', async () => {
+      prisma.delivery.findUnique.mockResolvedValue(
+        makeDelivery({ status: DeliveryStatus.OUT_FOR_DELIVERY }),
+      );
+
+      await expect(
+        service.updateDelivery('del-1', { status: DeliveryStatus.PENDING }),
+      ).rejects.toThrow(
+        new BadRequestException(DELIVERY_MESSAGES.INVALID_STATUS_TRANSITION),
+      );
+      expect(prisma.delivery.update).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      DeliveryStatus.DELIVERED,
+      DeliveryStatus.MISSED,
+      DeliveryStatus.CANCELLED,
+    ])(
+      'should reject any status transition out of terminal status %s',
+      async (terminalStatus) => {
+        prisma.delivery.findUnique.mockResolvedValue(
+          makeDelivery({ status: terminalStatus }),
+        );
+
+        const targetStatus =
+          terminalStatus === DeliveryStatus.DELIVERED
+            ? DeliveryStatus.MISSED
+            : DeliveryStatus.DELIVERED;
+
+        await expect(
+          service.updateDelivery('del-1', { status: targetStatus }),
+        ).rejects.toThrow(
+          new BadRequestException(
+            DELIVERY_MESSAGES.CANNOT_UPDATE_TERMINAL_STATUS,
+          ),
+        );
+        expect(prisma.delivery.update).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      DeliveryStatus.PENDING,
+      DeliveryStatus.OUT_FOR_DELIVERY,
+      DeliveryStatus.DELIVERED,
+      DeliveryStatus.MISSED,
+      DeliveryStatus.CANCELLED,
+    ])(
+      'should reject redundant same-status transition for %s',
+      async (status) => {
+        prisma.delivery.findUnique.mockResolvedValue(makeDelivery({ status }));
+
+        await expect(
+          service.updateDelivery('del-1', { status }),
+        ).rejects.toThrow(
+          new BadRequestException(DELIVERY_MESSAGES.DELIVERY_ALREADY_IN_STATUS),
+        );
+        expect(prisma.delivery.update).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      DeliveryStatus.PENDING,
+      DeliveryStatus.OUT_FOR_DELIVERY,
+      DeliveryStatus.DELIVERED,
+      DeliveryStatus.MISSED,
+      DeliveryStatus.CANCELLED,
+    ])(
+      'should allow notes-only update on %s without changing status or existing deliveredAt',
+      async (status) => {
+        const existingDeliveredAt =
+          status === DeliveryStatus.DELIVERED
+            ? new Date('2026-12-16T01:30:00.000Z')
+            : null;
+        prisma.delivery.findUnique.mockResolvedValue(
+          makeDelivery({
+            status,
+            deliveredAt: existingDeliveredAt,
+            notes: 'Old note',
+          }),
+        );
+        prisma.delivery.update.mockResolvedValue(
+          makeDeliveryWithCustomer({
+            status,
+            deliveredAt: existingDeliveredAt,
+            notes: 'Updated note',
+          }),
+        );
+
+        const result = await service.updateDelivery('del-1', {
+          notes: 'Updated note',
+        });
+
+        const [updateArgs] = prisma.delivery.update.mock.calls[0] as [
+          { data: Record<string, unknown> },
+        ];
+        expect(updateArgs.data).toEqual({ notes: 'Updated note' });
+        expect(result.status).toBe(status);
+        expect(result.deliveredAt).toEqual(existingDeliveredAt);
+        expect(result.notes).toBe('Updated note');
+      },
+    );
+
+    it('should allow clearing notes with null', async () => {
+      prisma.delivery.findUnique.mockResolvedValue(
+        makeDelivery({
+          status: DeliveryStatus.DELIVERED,
+          deliveredAt: new Date('2026-12-16T01:30:00.000Z'),
+          notes: 'Existing note',
+        }),
+      );
+      prisma.delivery.update.mockResolvedValue(
+        makeDeliveryWithCustomer({
+          status: DeliveryStatus.DELIVERED,
+          deliveredAt: new Date('2026-12-16T01:30:00.000Z'),
+          notes: null,
+        }),
+      );
+
+      const result = await service.updateDelivery('del-1', { notes: null });
+
+      const [updateArgs] = prisma.delivery.update.mock.calls[0] as [
+        { data: Record<string, unknown> },
+      ];
+      expect(updateArgs.data).toEqual({ notes: null });
+      expect(result.notes).toBeNull();
+    });
+
+    it('should never pass immutable snapshot or subscription fields to prisma update', async () => {
+      prisma.delivery.findUnique.mockResolvedValue(
+        makeDelivery({ status: DeliveryStatus.PENDING }),
+      );
+      prisma.delivery.update.mockResolvedValue(
+        makeDeliveryWithCustomer({ status: DeliveryStatus.OUT_FOR_DELIVERY }),
+      );
+
+      await service.updateDelivery('del-1', {
+        status: DeliveryStatus.OUT_FOR_DELIVERY,
+        notes: 'On the way',
+      });
+
+      const [updateArgs] = prisma.delivery.update.mock.calls[0] as [
+        { data: Record<string, unknown> },
+      ];
+      expect(Object.keys(updateArgs.data).sort()).toEqual(['notes', 'status']);
+    });
+  });
+
+  describe('AdminDeliveryQueryDto and UpdateDeliveryDto validation', () => {
+    it('AdminDeliveryQueryDto should validate valid date, status, page, and limit', async () => {
+      const dto = plainToInstance(AdminDeliveryQueryDto, {
+        page: '2',
+        limit: '15',
+        date: '2026-12-16',
+        status: DeliveryStatus.PENDING,
+      });
+      const errors = await validate(dto);
+
+      expect(errors).toHaveLength(0);
+      expect(dto.page).toBe(2);
+      expect(dto.limit).toBe(15);
+    });
+
+    it('AdminDeliveryQueryDto should reject invalid date formats and invalid status', async () => {
+      const badDate = plainToInstance(AdminDeliveryQueryDto, {
+        date: '2026-02-31',
+      });
+      expect(await validate(badDate)).toHaveLength(1);
+
+      const badFormat = plainToInstance(AdminDeliveryQueryDto, {
+        date: '2026-12-16T00:00:00Z',
+      });
+      expect(await validate(badFormat)).toHaveLength(1);
+
+      const badStatus = plainToInstance(AdminDeliveryQueryDto, {
+        status: 'INVALID_STATUS',
+      });
+      expect(await validate(badStatus)).toHaveLength(1);
+    });
+
+    it('UpdateDeliveryDto should accept valid status, string notes, and null notes', async () => {
+      expect(
+        await validate(
+          plainToInstance(UpdateDeliveryDto, {
+            status: DeliveryStatus.DELIVERED,
+            notes: 'Delivered safely',
+          }),
+        ),
+      ).toHaveLength(0);
+
+      expect(
+        await validate(
+          plainToInstance(UpdateDeliveryDto, {
+            notes: null,
+          }),
+        ),
+      ).toHaveLength(0);
+    });
+
+    it('UpdateDeliveryDto should reject invalid status, null status, non-string notes, and notes > 500 chars', async () => {
+      expect(
+        await validate(
+          plainToInstance(UpdateDeliveryDto, { status: 'UNKNOWN' }),
+        ),
+      ).toHaveLength(1);
+
+      expect(
+        await validate(plainToInstance(UpdateDeliveryDto, { status: null })),
+      ).toHaveLength(1);
+
+      expect(
+        await validate(plainToInstance(UpdateDeliveryDto, { notes: 12345 })),
+      ).toHaveLength(1);
+
+      expect(
+        await validate(
+          plainToInstance(UpdateDeliveryDto, { notes: 'a'.repeat(501) }),
+        ),
+      ).toHaveLength(1);
     });
   });
 });

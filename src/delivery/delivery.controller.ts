@@ -2,6 +2,8 @@ import {
   Body,
   Controller,
   Get,
+  Param,
+  Patch,
   Post,
   Query,
   Req,
@@ -14,8 +16,10 @@ import { Roles } from 'src/auth/decorators/roles.decorator';
 import type { AuthenticatedRequest } from 'src/auth/types/authenticated-request';
 import { DeliveryGeneratorService } from './delivery-generator/delivery-generator.service';
 import { DeliveryService } from './delivery/delivery.service';
+import { AdminDeliveryQueryDto } from './dto/admin-delivery-query.dto';
 import { CustomerDeliveryQueryDto } from './dto/customer-delivery-query.dto';
 import { GenerateDeliveryDto } from './dto/generate-delivery.dto';
+import { UpdateDeliveryDto } from './dto/update-delivery.dto';
 
 @Controller('delivery')
 @UseGuards(AccessTokenGuard, RolesGuard)
@@ -45,5 +49,23 @@ export class DeliveryController {
     @Query() query: CustomerDeliveryQueryDto,
   ) {
     return this.deliveryService.getPreviousDeliveries(req.user.userId, query);
+  }
+
+  @Get()
+  @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
+  async findAll(@Query() query: AdminDeliveryQueryDto) {
+    return this.deliveryService.getAdminDeliveries(query);
+  }
+
+  @Get(':id')
+  @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
+  async findOne(@Param('id') id: string) {
+    return this.deliveryService.getDeliveryById(id);
+  }
+
+  @Patch(':id')
+  @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
+  async update(@Param('id') id: string, @Body() dto: UpdateDeliveryDto) {
+    return this.deliveryService.updateDelivery(id, dto);
   }
 }

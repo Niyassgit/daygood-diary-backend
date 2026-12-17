@@ -6,6 +6,7 @@ import {
   ProductAvailability,
   ProductStatus,
   SubscriptionStatus,
+  UserStatus,
 } from '@prisma/client';
 import { PrismaService } from 'src/prisma/prisma.service';
 import { toCalendarDateString } from 'src/common/utils/date.util';
@@ -94,6 +95,11 @@ export class DeliveryGeneratorService {
     const activeSubscriptions = await this.prisma.subscription.findMany({
       where: {
         status: SubscriptionStatus.ACTIVE,
+        user: {
+          status: {
+            not: UserStatus.BLOCKED,
+          },
+        },
       },
       include: {
         product: true,

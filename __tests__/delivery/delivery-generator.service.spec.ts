@@ -9,6 +9,7 @@ import {
   ProductAvailability,
   ProductStatus,
   SubscriptionStatus,
+  UserStatus,
 } from '@prisma/client';
 import { PrismaService } from 'src/prisma/prisma.service';
 import { DeliveryGeneratorService } from 'src/delivery/delivery-generator/delivery-generator.service';
@@ -74,6 +75,7 @@ describe('DeliveryGeneratorService', () => {
       id: 'user-123',
       name: 'Niyas',
       phone: '+919876543210',
+      status: UserStatus.ACTIVE,
       address: [mockDefaultAddress],
     },
   };
@@ -113,6 +115,11 @@ describe('DeliveryGeneratorService', () => {
     expect(prisma.subscription.findMany).toHaveBeenCalledWith({
       where: {
         status: SubscriptionStatus.ACTIVE,
+        user: {
+          status: {
+            not: UserStatus.BLOCKED,
+          },
+        },
       },
       include: {
         product: true,
@@ -201,6 +208,11 @@ describe('DeliveryGeneratorService', () => {
       expect.objectContaining({
         where: {
           status: SubscriptionStatus.ACTIVE,
+          user: {
+            status: {
+              not: UserStatus.BLOCKED,
+            },
+          },
         },
       }),
     );
@@ -679,6 +691,39 @@ describe('DeliveryGeneratorService', () => {
       result.skippedOutOfRange;
     expect(sumOfCounters).toBe(result.totalEvaluated);
     expect(prisma.delivery.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('24. should exclude BLOCKED customers in subscription query and not generate deliveries for them', async () => {
+    prisma.subscription.findMany.mockResolvedValue([]);
+    prisma.delivery.findMany.mockResolvedValue([]);
+
+    const result = await service.generate({ date: '2026-12-01' });
+
+    expect(prisma.subscription.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          status: SubscriptionStatus.ACTIVE,
+          user: {
+            status: {
+              not: UserStatus.BLOCKED,
+            },
+          },
+        }) as unknown,
+      }),
+    );
+    expect(result).toEqual({
+      targetDate: '2026-12-01',
+      totalEvaluated: 0,
+      created: 0,
+      alreadyExisting: 0,
+      skippedMissingAddress: 0,
+      skippedSkipDate: 0,
+      skippedNoSchedule: 0,
+      skippedInactiveProduct: 0,
+      skippedOutOfRange: 0,
+      skippedDetails: [],
+    });
+    expect(prisma.delivery.create).not.toHaveBeenCalled();
   });
 
   describe('GenerateDeliveryDto validation', () => {

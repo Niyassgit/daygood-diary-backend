@@ -1,4 +1,8 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+} from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { Delivery, DeliveryStatus } from '@prisma/client';
 import { plainToInstance } from 'class-transformer';
@@ -56,7 +60,9 @@ describe('DeliveryService', () => {
       findMany: jest.Mock;
       count: jest.Mock;
       findUnique: jest.Mock;
+      findUniqueOrThrow: jest.Mock;
       update: jest.Mock;
+      updateMany: jest.Mock;
     };
   };
 
@@ -64,7 +70,9 @@ describe('DeliveryService', () => {
     findMany: jest.fn(),
     count: jest.fn(),
     findUnique: jest.fn(),
+    findUniqueOrThrow: jest.fn(),
     update: jest.fn(),
+    updateMany: jest.fn(),
   };
 
   const mockPrismaService = {
@@ -721,7 +729,8 @@ describe('DeliveryService', () => {
         prisma.delivery.findUnique.mockResolvedValue(
           makeDelivery({ status: fromStatus }),
         );
-        prisma.delivery.update.mockResolvedValue(
+        prisma.delivery.updateMany.mockResolvedValue({ count: 1 });
+        prisma.delivery.findUniqueOrThrow.mockResolvedValue(
           makeDeliveryWithCustomer({
             status: toStatus,
             deliveredAt: shouldSetDeliveredAt ? fixedNow : null,
@@ -732,14 +741,17 @@ describe('DeliveryService', () => {
           status: toStatus,
         });
 
-        const [updateArgs] = prisma.delivery.update.mock.calls[0] as [
+        const [updateArgs] = prisma.delivery.updateMany.mock.calls[0] as [
           {
-            where: { id: string };
+            where: { id: string; status: DeliveryStatus };
             data: Record<string, unknown>;
           },
         ];
 
-        expect(updateArgs.where).toEqual({ id: 'del-1' });
+        expect(updateArgs.where).toEqual({
+          id: 'del-1',
+          status: fromStatus,
+        });
         expect(updateArgs.data).toEqual({
           status: toStatus,
           ...(shouldSetDeliveredAt && { deliveredAt: fixedNow }),
@@ -754,12 +766,61 @@ describe('DeliveryService', () => {
             'addressLine1',
           ]),
         );
+        expect(prisma.delivery.findUniqueOrThrow).toHaveBeenCalledWith({
+          where: { id: 'del-1' },
+          include: {
+            subscription: {
+              select: {
+                user: {
+                  select: {
+                    id: true,
+                    name: true,
+                    phone: true,
+                    email: true,
+                  },
+                },
+              },
+            },
+          },
+        });
+        expect(prisma.delivery.update).not.toHaveBeenCalled();
         expect(result.status).toBe(toStatus);
         expect(result.deliveredAt).toEqual(
           shouldSetDeliveredAt ? fixedNow : null,
         );
       },
     );
+
+    it('should throw ConflictException when concurrent status update causes updateMany count to be 0', async () => {
+      const fixedNow = new Date('2026-12-16T02:15:00.000Z');
+      jest.useFakeTimers().setSystemTime(fixedNow);
+
+      prisma.delivery.findUnique.mockResolvedValue(
+        makeDelivery({ status: DeliveryStatus.PENDING }),
+      );
+      prisma.delivery.updateMany.mockResolvedValue({ count: 0 });
+
+      await expect(
+        service.updateDelivery('del-1', {
+          status: DeliveryStatus.DELIVERED,
+        }),
+      ).rejects.toThrow(
+        new ConflictException(DELIVERY_MESSAGES.DELIVERY_STATUS_CONFLICT),
+      );
+
+      expect(prisma.delivery.updateMany).toHaveBeenCalledWith({
+        where: {
+          id: 'del-1',
+          status: DeliveryStatus.PENDING,
+        },
+        data: {
+          status: DeliveryStatus.DELIVERED,
+          deliveredAt: fixedNow,
+        },
+      });
+      expect(prisma.delivery.findUniqueOrThrow).not.toHaveBeenCalled();
+      expect(prisma.delivery.update).not.toHaveBeenCalled();
+    });
 
     it('should reject OUT_FOR_DELIVERY -> PENDING as invalid transition', async () => {
       prisma.delivery.findUnique.mockResolvedValue(
@@ -771,6 +832,7 @@ describe('DeliveryService', () => {
       ).rejects.toThrow(
         new BadRequestException(DELIVERY_MESSAGES.INVALID_STATUS_TRANSITION),
       );
+      expect(prisma.delivery.updateMany).not.toHaveBeenCalled();
       expect(prisma.delivery.update).not.toHaveBeenCalled();
     });
 
@@ -797,6 +859,7 @@ describe('DeliveryService', () => {
             DELIVERY_MESSAGES.CANNOT_UPDATE_TERMINAL_STATUS,
           ),
         );
+        expect(prisma.delivery.updateMany).not.toHaveBeenCalled();
         expect(prisma.delivery.update).not.toHaveBeenCalled();
       },
     );
@@ -817,6 +880,7 @@ describe('DeliveryService', () => {
         ).rejects.toThrow(
           new BadRequestException(DELIVERY_MESSAGES.DELIVERY_ALREADY_IN_STATUS),
         );
+        expect(prisma.delivery.updateMany).not.toHaveBeenCalled();
         expect(prisma.delivery.update).not.toHaveBeenCalled();
       },
     );
@@ -857,6 +921,7 @@ describe('DeliveryService', () => {
           { data: Record<string, unknown> },
         ];
         expect(updateArgs.data).toEqual({ notes: 'Updated note' });
+        expect(prisma.delivery.updateMany).not.toHaveBeenCalled();
         expect(result.status).toBe(status);
         expect(result.deliveredAt).toEqual(existingDeliveredAt);
         expect(result.notes).toBe('Updated note');
@@ -888,12 +953,16 @@ describe('DeliveryService', () => {
       expect(result.notes).toBeNull();
     });
 
-    it('should never pass immutable snapshot or subscription fields to prisma update', async () => {
+    it('should never pass immutable snapshot or subscription fields to prisma updateMany', async () => {
       prisma.delivery.findUnique.mockResolvedValue(
         makeDelivery({ status: DeliveryStatus.PENDING }),
       );
-      prisma.delivery.update.mockResolvedValue(
-        makeDeliveryWithCustomer({ status: DeliveryStatus.OUT_FOR_DELIVERY }),
+      prisma.delivery.updateMany.mockResolvedValue({ count: 1 });
+      prisma.delivery.findUniqueOrThrow.mockResolvedValue(
+        makeDeliveryWithCustomer({
+          status: DeliveryStatus.OUT_FOR_DELIVERY,
+          notes: 'On the way',
+        }),
       );
 
       await service.updateDelivery('del-1', {
@@ -901,7 +970,7 @@ describe('DeliveryService', () => {
         notes: 'On the way',
       });
 
-      const [updateArgs] = prisma.delivery.update.mock.calls[0] as [
+      const [updateArgs] = prisma.delivery.updateMany.mock.calls[0] as [
         { data: Record<string, unknown> },
       ];
       expect(Object.keys(updateArgs.data).sort()).toEqual(['notes', 'status']);

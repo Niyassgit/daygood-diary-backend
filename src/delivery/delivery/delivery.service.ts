@@ -1,11 +1,17 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import { Delivery, DeliveryStatus, Prisma } from '@prisma/client';
 import { DELIVERY_MESSAGES } from 'src/common/constants/delivery.messages';
-import { toCalendarDateString } from 'src/common/utils/date.util';
+import {
+  DEFAULT_TIME_ZONE,
+  getTodayUtcMidnightInKolkata,
+  parseCalendarDateToUtcMidnight,
+  toCalendarDateString,
+} from 'src/common/utils/date.util';
 import { PrismaService } from 'src/prisma/prisma.service';
 import { AdminDeliveryQueryDto } from '../dto/admin-delivery-query.dto';
 import { CustomerDeliveryQueryDto } from '../dto/customer-delivery-query.dto';
@@ -111,7 +117,7 @@ export class DeliveryService {
     userId: string,
     query: CustomerDeliveryQueryDto = {},
   ): Promise<PaginatedCustomerDeliveries> {
-    const todayKolkataUtc = this.getTodayUtcMidnightInKolkata();
+    const todayKolkataUtc = getTodayUtcMidnightInKolkata();
 
     const where: Prisma.DeliveryWhereInput = {
       subscription: {
@@ -136,7 +142,7 @@ export class DeliveryService {
     userId: string,
     query: CustomerDeliveryQueryDto = {},
   ): Promise<PaginatedCustomerDeliveries> {
-    const todayKolkataUtc = this.getTodayUtcMidnightInKolkata();
+    const todayKolkataUtc = getTodayUtcMidnightInKolkata();
 
     const where: Prisma.DeliveryWhereInput = {
       subscription: {
@@ -176,7 +182,10 @@ export class DeliveryService {
 
     const where: Prisma.DeliveryWhereInput = {
       ...(query.date !== undefined && {
-        date: this.parseCalendarDateToUtcMidnight(query.date),
+        date: parseCalendarDateToUtcMidnight(query.date, {
+          invalidFormat: DELIVERY_MESSAGES.INVALID_DATE_FORMAT,
+          invalidDate: DELIVERY_MESSAGES.INVALID_CALENDAR_DATE,
+        }),
       }),
       ...(query.status !== undefined && {
         status: query.status,
@@ -237,7 +246,11 @@ export class DeliveryService {
         throw new NotFoundException(DELIVERY_MESSAGES.DELIVERY_NOT_FOUND);
       }
 
-      const data: Prisma.DeliveryUpdateInput = {};
+      const data: Prisma.DeliveryUpdateManyMutationInput = {};
+
+      if (dto.notes !== undefined) {
+        data.notes = dto.notes;
+      }
 
       if (dto.status !== undefined) {
         this.validateStatusTransition(existing.status, dto.status);
@@ -246,10 +259,25 @@ export class DeliveryService {
         if (dto.status === DeliveryStatus.DELIVERED) {
           data.deliveredAt = new Date();
         }
-      }
 
-      if (dto.notes !== undefined) {
-        data.notes = dto.notes;
+        const result = await tx.delivery.updateMany({
+          where: {
+            id,
+            status: existing.status,
+          },
+          data,
+        });
+
+        if (result.count === 0) {
+          throw new ConflictException(
+            DELIVERY_MESSAGES.DELIVERY_STATUS_CONFLICT,
+          );
+        }
+
+        return tx.delivery.findUniqueOrThrow({
+          where: { id },
+          include: ADMIN_DELIVERY_INCLUDE,
+        });
       }
 
       return tx.delivery.update({
@@ -285,35 +313,6 @@ export class DeliveryService {
         DELIVERY_MESSAGES.INVALID_STATUS_TRANSITION,
       );
     }
-  }
-
-  private parseCalendarDateToUtcMidnight(dateStr: string): Date {
-    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
-    if (!match) {
-      throw new BadRequestException(DELIVERY_MESSAGES.INVALID_DATE_FORMAT);
-    }
-
-    const year = parseInt(match[1], 10);
-    const month = parseInt(match[2], 10);
-    const day = parseInt(match[3], 10);
-
-    const parsed = new Date(Date.UTC(year, month - 1, day, 0, 0, 0, 0));
-
-    if (
-      parsed.getUTCFullYear() !== year ||
-      parsed.getUTCMonth() !== month - 1 ||
-      parsed.getUTCDate() !== day
-    ) {
-      throw new BadRequestException(DELIVERY_MESSAGES.INVALID_CALENDAR_DATE);
-    }
-
-    return parsed;
-  }
-
-  private getTodayUtcMidnightInKolkata(baseDate = new Date()): Date {
-    const todayStr = toCalendarDateString(baseDate, 'Asia/Kolkata');
-    const [year, month, day] = todayStr.split('-').map(Number);
-    return new Date(Date.UTC(year, month - 1, day, 0, 0, 0, 0));
   }
 
   private async findPaginatedDeliveries(
@@ -352,7 +351,7 @@ export class DeliveryService {
     return {
       id: delivery.id,
       subscriptionId: delivery.subscriptionId,
-      date: toCalendarDateString(delivery.date, 'Asia/Kolkata'),
+      date: toCalendarDateString(delivery.date, DEFAULT_TIME_ZONE),
       productName: delivery.productName,
       quantity: delivery.quantity,
       status: delivery.status,

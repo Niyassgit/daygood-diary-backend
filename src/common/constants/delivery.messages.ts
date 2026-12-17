@@ -2,6 +2,8 @@ export const DELIVERY_MESSAGES = {
   DELIVERY_NOT_FOUND: 'Delivery not found',
   EMPTY_UPDATE_PAYLOAD: 'At least one field (status or notes) must be provided',
   DELIVERY_ALREADY_IN_STATUS: 'Delivery is already in the requested status',
+  DELIVERY_STATUS_CONFLICT:
+    'Delivery status was modified concurrently. Please refresh and try again',
   CANNOT_UPDATE_TERMINAL_STATUS:
     'Cannot change status of a completed or cancelled delivery',
   INVALID_STATUS_TRANSITION: 'Invalid delivery status transition',

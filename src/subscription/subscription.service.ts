@@ -3,14 +3,29 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { DayOfWeek, Prisma, SubscriptionStatus } from '@prisma/client';
+import {
+  DayOfWeek,
+  DeliveryStatus,
+  Prisma,
+  SubscriptionStatus,
+} from '@prisma/client';
 import { PrismaService } from 'src/prisma/prisma.service';
 import { CreateSubscriptionDto } from './dto/create-subscription.dto';
 import SUBSCRIPTION_MESSAGES from 'src/common/constants/subscription.message';
-import { toCalendarDateString } from 'src/common/utils/date.util';
+import {
+  getTodayUtcMidnightInKolkata,
+  parseCalendarDateToUtcMidnight,
+  toCalendarDateString,
+} from 'src/common/utils/date.util';
 import { UpdateSubscriptionDto } from './dto/update-subscription.dto';
 import { UpdateSubscriptionScheduleDto } from './dto/update-subscription-schedule.dto';
 import { AddSkipDateDto } from './dto/add-skip-date.dto';
+
+const SUBSCRIPTION_DELIVERY_CANCEL_REASONS = {
+  PAUSED: 'Cancelled automatically because subscription was paused',
+  CANCELLED: 'Cancelled automatically because subscription was cancelled',
+  SKIPPED: 'Cancelled automatically because customer skipped this date',
+} as const;
 
 const DAY_OF_WEEK_MAP: Record<number, DayOfWeek> = {
   0: DayOfWeek.SUNDAY,
@@ -230,18 +245,31 @@ export class SubscriptionService {
       );
     }
 
-    return this.prisma.subscription.update({
-      where: {
-        id,
-      },
-      data: {
-        status: SubscriptionStatus.PAUSED,
-      },
-      include: {
-        product: true,
-        schedules: true,
-        skipDates: true,
-      },
+    return this.prisma.$transaction(async (tx) => {
+      const updatedSubscription = await tx.subscription.update({
+        where: {
+          id,
+        },
+        data: {
+          status: SubscriptionStatus.PAUSED,
+        },
+        include: {
+          product: true,
+          schedules: true,
+          skipDates: true,
+        },
+      });
+
+      await this.cancelPendingDeliveries(
+        tx,
+        {
+          subscriptionId: id,
+          date: { gte: getTodayUtcMidnightInKolkata() },
+        },
+        SUBSCRIPTION_DELIVERY_CANCEL_REASONS.PAUSED,
+      );
+
+      return updatedSubscription;
     });
   }
 
@@ -317,18 +345,31 @@ export class SubscriptionService {
       );
     }
 
-    return this.prisma.subscription.update({
-      where: {
-        id,
-      },
-      data: {
-        status: SubscriptionStatus.CANCELLED,
-      },
-      include: {
-        product: true,
-        schedules: true,
-        skipDates: true,
-      },
+    return this.prisma.$transaction(async (tx) => {
+      const updatedSubscription = await tx.subscription.update({
+        where: {
+          id,
+        },
+        data: {
+          status: SubscriptionStatus.CANCELLED,
+        },
+        include: {
+          product: true,
+          schedules: true,
+          skipDates: true,
+        },
+      });
+
+      await this.cancelPendingDeliveries(
+        tx,
+        {
+          subscriptionId: id,
+          date: { gte: getTodayUtcMidnightInKolkata() },
+        },
+        SUBSCRIPTION_DELIVERY_CANCEL_REASONS.CANCELLED,
+      );
+
+      return updatedSubscription;
     });
   }
 
@@ -360,24 +401,10 @@ export class SubscriptionService {
       throw new BadRequestException(SUBSCRIPTION_MESSAGES.INVALID_DATE_FORMAT);
     }
 
-    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dto.date);
-    if (!match) {
-      throw new BadRequestException(SUBSCRIPTION_MESSAGES.INVALID_DATE_FORMAT);
-    }
-
-    const year = parseInt(match[1], 10);
-    const month = parseInt(match[2], 10);
-    const day = parseInt(match[3], 10);
-
-    const normalizedDate = new Date(Date.UTC(year, month - 1, day, 0, 0, 0, 0));
-
-    if (
-      normalizedDate.getUTCFullYear() !== year ||
-      normalizedDate.getUTCMonth() !== month - 1 ||
-      normalizedDate.getUTCDate() !== day
-    ) {
-      throw new BadRequestException(SUBSCRIPTION_MESSAGES.INVALID_DATE_FORMAT);
-    }
+    const normalizedDate = parseCalendarDateToUtcMidnight(dto.date, {
+      invalidFormat: SUBSCRIPTION_MESSAGES.INVALID_DATE_FORMAT,
+      invalidDate: SUBSCRIPTION_MESSAGES.INVALID_DATE_FORMAT,
+    });
 
     const todayStr = toCalendarDateString(new Date());
     if (dto.date < todayStr) {
@@ -428,12 +455,25 @@ export class SubscriptionService {
     }
 
     try {
-      return await this.prisma.subscriptionSkipDate.create({
-        data: {
-          subscriptionId,
-          date: normalizedDate,
-          reason: dto.reason,
-        },
+      return await this.prisma.$transaction(async (tx) => {
+        const skipDate = await tx.subscriptionSkipDate.create({
+          data: {
+            subscriptionId,
+            date: normalizedDate,
+            reason: dto.reason,
+          },
+        });
+
+        await this.cancelPendingDeliveries(
+          tx,
+          {
+            subscriptionId,
+            date: normalizedDate,
+          },
+          SUBSCRIPTION_DELIVERY_CANCEL_REASONS.SKIPPED,
+        );
+
+        return skipDate;
       });
     } catch (error: unknown) {
       if (
@@ -507,5 +547,43 @@ export class SubscriptionService {
     return {
       message: SUBSCRIPTION_MESSAGES.SKIP_DATE_DELETED,
     };
+  }
+
+  private async cancelPendingDeliveries(
+    tx: Prisma.TransactionClient,
+    where: {
+      subscriptionId: string;
+      date: Date | { gte: Date };
+    },
+    reason: string,
+  ): Promise<void> {
+    const baseWhere: Prisma.DeliveryWhereInput = {
+      subscriptionId: where.subscriptionId,
+      date: where.date,
+      status: DeliveryStatus.PENDING,
+    };
+
+    await tx.delivery.updateMany({
+      where: {
+        ...baseWhere,
+        notes: null,
+      },
+      data: {
+        status: DeliveryStatus.CANCELLED,
+        notes: reason,
+      },
+    });
+
+    await tx.delivery.updateMany({
+      where: {
+        ...baseWhere,
+        notes: {
+          not: null,
+        },
+      },
+      data: {
+        status: DeliveryStatus.CANCELLED,
+      },
+    });
   }
 }

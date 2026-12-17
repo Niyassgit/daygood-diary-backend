@@ -2,6 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import {
   DayOfWeek,
+  DeliveryStatus,
   Prisma,
   ProductAvailability,
   ProductStatus,
@@ -37,6 +38,9 @@ describe('SubscriptionService', () => {
       create: jest.Mock;
       delete: jest.Mock;
     };
+    delivery: {
+      updateMany: jest.Mock;
+    };
     $transaction: jest.Mock;
   };
 
@@ -62,11 +66,26 @@ describe('SubscriptionService', () => {
       create: jest.fn(),
       delete: jest.fn(),
     },
+    delivery: {
+      updateMany: jest.fn(),
+    },
     $transaction: jest.fn(),
   };
 
   beforeEach(async () => {
     jest.clearAllMocks();
+
+    mockPrismaService.delivery.updateMany.mockResolvedValue({ count: 0 });
+    mockPrismaService.$transaction.mockImplementation(
+      (
+        input: Promise<unknown>[] | ((tx: typeof mockPrismaService) => unknown),
+      ) => {
+        if (typeof input === 'function') {
+          return input(mockPrismaService);
+        }
+        return Promise.all(input);
+      },
+    );
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -520,6 +539,10 @@ describe('SubscriptionService', () => {
   });
 
   describe('pause', () => {
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
     const userId = 'user-123';
     const subscriptionId = 'sub-1';
     const mockExistingSubscription = {
@@ -533,7 +556,9 @@ describe('SubscriptionService', () => {
       updatedAt: new Date(),
     };
 
-    it('should successfully pause an ACTIVE subscription and preserve schedules and skip dates', async () => {
+    it('should successfully pause an ACTIVE subscription, preserve schedules and skip dates, and cancel future/today PENDING deliveries atomically', async () => {
+      jest.useFakeTimers().setSystemTime(new Date('2026-12-15T18:45:00.000Z')); // 2026-12-16 00:15 IST
+
       const mockSchedules = [
         {
           id: 'sch-1',
@@ -564,6 +589,9 @@ describe('SubscriptionService', () => {
 
       const result = await service.pause(userId, subscriptionId);
 
+      const expectedTodayUtc = new Date('2026-12-16T00:00:00.000Z');
+
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
       expect(prisma.subscription.findFirst).toHaveBeenCalledWith({
         where: { id: subscriptionId, userId },
       });
@@ -578,10 +606,48 @@ describe('SubscriptionService', () => {
           skipDates: true,
         },
       });
+      expect(prisma.delivery.updateMany).toHaveBeenCalledTimes(2);
+      expect(prisma.delivery.updateMany).toHaveBeenNthCalledWith(1, {
+        where: {
+          subscriptionId,
+          date: { gte: expectedTodayUtc },
+          status: DeliveryStatus.PENDING,
+          notes: null,
+        },
+        data: {
+          status: DeliveryStatus.CANCELLED,
+          notes: 'Cancelled automatically because subscription was paused',
+        },
+      });
+      expect(prisma.delivery.updateMany).toHaveBeenNthCalledWith(2, {
+        where: {
+          subscriptionId,
+          date: { gte: expectedTodayUtc },
+          status: DeliveryStatus.PENDING,
+          notes: { not: null },
+        },
+        data: {
+          status: DeliveryStatus.CANCELLED,
+        },
+      });
       expect(result).toEqual(mockPausedSubscription);
       expect(result.status).toBe(SubscriptionStatus.PAUSED);
       expect(result.schedules).toEqual(mockSchedules);
       expect(result.skipDates).toEqual(mockSkipDates);
+    });
+
+    it('should roll back pause transaction if cancelling pending deliveries fails', async () => {
+      prisma.subscription.findFirst.mockResolvedValue(mockExistingSubscription);
+      prisma.subscription.update.mockResolvedValue({
+        ...mockExistingSubscription,
+        status: SubscriptionStatus.PAUSED,
+      });
+      prisma.delivery.updateMany.mockRejectedValue(new Error('DB failure'));
+
+      await expect(service.pause(userId, subscriptionId)).rejects.toThrow(
+        'DB failure',
+      );
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
     });
 
     it('should throw NotFoundException if subscription does not exist or user is not owner', async () => {
@@ -590,7 +656,9 @@ describe('SubscriptionService', () => {
       await expect(service.pause(userId, subscriptionId)).rejects.toThrow(
         new NotFoundException(SUBSCRIPTION_MESSAGES.SUBSCRIPTION_NOT_FOUND),
       );
+      expect(prisma.$transaction).not.toHaveBeenCalled();
       expect(prisma.subscription.update).not.toHaveBeenCalled();
+      expect(prisma.delivery.updateMany).not.toHaveBeenCalled();
     });
 
     it('should throw BadRequestException if subscription is already PAUSED', async () => {
@@ -604,7 +672,9 @@ describe('SubscriptionService', () => {
           SUBSCRIPTION_MESSAGES.SUBSCRIPTION_ALREADY_PAUSED,
         ),
       );
+      expect(prisma.$transaction).not.toHaveBeenCalled();
       expect(prisma.subscription.update).not.toHaveBeenCalled();
+      expect(prisma.delivery.updateMany).not.toHaveBeenCalled();
     });
 
     it('should throw BadRequestException if subscription is CANCELLED', async () => {
@@ -618,7 +688,9 @@ describe('SubscriptionService', () => {
           SUBSCRIPTION_MESSAGES.CANNOT_PAUSE_CANCELLED_SUBSCRIPTION,
         ),
       );
+      expect(prisma.$transaction).not.toHaveBeenCalled();
       expect(prisma.subscription.update).not.toHaveBeenCalled();
+      expect(prisma.delivery.updateMany).not.toHaveBeenCalled();
     });
   });
 
@@ -726,6 +798,10 @@ describe('SubscriptionService', () => {
   });
 
   describe('cancel', () => {
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
     const userId = 'user-123';
     const subscriptionId = 'sub-1';
     const mockExistingSubscription = {
@@ -739,7 +815,9 @@ describe('SubscriptionService', () => {
       updatedAt: new Date(),
     };
 
-    it('should successfully cancel an ACTIVE subscription and preserve schedules and skip dates', async () => {
+    it('should successfully cancel an ACTIVE subscription, preserve schedules and skip dates, and cancel future/today PENDING deliveries atomically', async () => {
+      jest.useFakeTimers().setSystemTime(new Date('2026-12-15T18:15:00.000Z')); // 2026-12-15 23:45 IST
+
       const mockSchedules = [
         {
           id: 'sch-1',
@@ -770,6 +848,9 @@ describe('SubscriptionService', () => {
 
       const result = await service.cancel(userId, subscriptionId);
 
+      const expectedTodayUtc = new Date('2026-12-15T00:00:00.000Z');
+
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
       expect(prisma.subscription.findFirst).toHaveBeenCalledWith({
         where: { id: subscriptionId, userId },
       });
@@ -784,13 +865,39 @@ describe('SubscriptionService', () => {
           skipDates: true,
         },
       });
+      expect(prisma.delivery.updateMany).toHaveBeenCalledTimes(2);
+      expect(prisma.delivery.updateMany).toHaveBeenNthCalledWith(1, {
+        where: {
+          subscriptionId,
+          date: { gte: expectedTodayUtc },
+          status: DeliveryStatus.PENDING,
+          notes: null,
+        },
+        data: {
+          status: DeliveryStatus.CANCELLED,
+          notes: 'Cancelled automatically because subscription was cancelled',
+        },
+      });
+      expect(prisma.delivery.updateMany).toHaveBeenNthCalledWith(2, {
+        where: {
+          subscriptionId,
+          date: { gte: expectedTodayUtc },
+          status: DeliveryStatus.PENDING,
+          notes: { not: null },
+        },
+        data: {
+          status: DeliveryStatus.CANCELLED,
+        },
+      });
       expect(result).toEqual(mockCancelledSubscription);
       expect(result.status).toBe(SubscriptionStatus.CANCELLED);
       expect(result.schedules).toEqual(mockSchedules);
       expect(result.skipDates).toEqual(mockSkipDates);
     });
 
-    it('should successfully cancel a PAUSED subscription and preserve schedules and skip dates', async () => {
+    it('should successfully cancel a PAUSED subscription, preserve schedules and skip dates, and cancel eligible PENDING deliveries', async () => {
+      jest.useFakeTimers().setSystemTime(new Date('2026-12-15T12:00:00.000Z'));
+
       const mockPausedSubscription = {
         ...mockExistingSubscription,
         status: SubscriptionStatus.PAUSED,
@@ -808,6 +915,7 @@ describe('SubscriptionService', () => {
 
       const result = await service.cancel(userId, subscriptionId);
 
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
       expect(prisma.subscription.findFirst).toHaveBeenCalledWith({
         where: { id: subscriptionId, userId },
       });
@@ -822,7 +930,22 @@ describe('SubscriptionService', () => {
           skipDates: true,
         },
       });
+      expect(prisma.delivery.updateMany).toHaveBeenCalledTimes(2);
       expect(result.status).toBe(SubscriptionStatus.CANCELLED);
+    });
+
+    it('should roll back cancel transaction if cancelling pending deliveries fails', async () => {
+      prisma.subscription.findFirst.mockResolvedValue(mockExistingSubscription);
+      prisma.subscription.update.mockResolvedValue({
+        ...mockExistingSubscription,
+        status: SubscriptionStatus.CANCELLED,
+      });
+      prisma.delivery.updateMany.mockRejectedValue(new Error('DB failure'));
+
+      await expect(service.cancel(userId, subscriptionId)).rejects.toThrow(
+        'DB failure',
+      );
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
     });
 
     it('should throw NotFoundException if subscription does not exist or user is not owner', async () => {
@@ -831,7 +954,9 @@ describe('SubscriptionService', () => {
       await expect(service.cancel(userId, subscriptionId)).rejects.toThrow(
         new NotFoundException(SUBSCRIPTION_MESSAGES.SUBSCRIPTION_NOT_FOUND),
       );
+      expect(prisma.$transaction).not.toHaveBeenCalled();
       expect(prisma.subscription.update).not.toHaveBeenCalled();
+      expect(prisma.delivery.updateMany).not.toHaveBeenCalled();
     });
 
     it('should throw BadRequestException if subscription is already CANCELLED', async () => {
@@ -845,7 +970,9 @@ describe('SubscriptionService', () => {
           SUBSCRIPTION_MESSAGES.SUBSCRIPTION_ALREADY_CANCELLED,
         ),
       );
+      expect(prisma.$transaction).not.toHaveBeenCalled();
       expect(prisma.subscription.update).not.toHaveBeenCalled();
+      expect(prisma.delivery.updateMany).not.toHaveBeenCalled();
     });
   });
 
@@ -892,7 +1019,7 @@ describe('SubscriptionService', () => {
       createdAt: new Date(),
     };
 
-    it('should successfully add a skip date to an ACTIVE subscription', async () => {
+    it('should successfully add a skip date to an ACTIVE subscription and cancel matching PENDING delivery atomically', async () => {
       prisma.subscription.findUnique.mockResolvedValue(mockActiveSubscription);
       prisma.subscriptionSkipDate.findUnique.mockResolvedValue(null);
       prisma.subscriptionSkipDate.create.mockResolvedValue(mockCreatedSkipDate);
@@ -903,6 +1030,9 @@ describe('SubscriptionService', () => {
         validDto,
       );
 
+      const expectedSkipDate = new Date('2026-11-25T00:00:00.000Z');
+
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
       expect(prisma.subscription.findUnique).toHaveBeenCalledWith({
         where: { id: subscriptionId },
         include: { schedules: true },
@@ -911,18 +1041,54 @@ describe('SubscriptionService', () => {
         where: {
           subscriptionId_date: {
             subscriptionId,
-            date: new Date('2026-11-25T00:00:00.000Z'),
+            date: expectedSkipDate,
           },
         },
       });
       expect(prisma.subscriptionSkipDate.create).toHaveBeenCalledWith({
         data: {
           subscriptionId,
-          date: new Date('2026-11-25T00:00:00.000Z'),
+          date: expectedSkipDate,
           reason: 'Customer not available',
         },
       });
+      expect(prisma.delivery.updateMany).toHaveBeenCalledTimes(2);
+      expect(prisma.delivery.updateMany).toHaveBeenNthCalledWith(1, {
+        where: {
+          subscriptionId,
+          date: expectedSkipDate,
+          status: DeliveryStatus.PENDING,
+          notes: null,
+        },
+        data: {
+          status: DeliveryStatus.CANCELLED,
+          notes: 'Cancelled automatically because customer skipped this date',
+        },
+      });
+      expect(prisma.delivery.updateMany).toHaveBeenNthCalledWith(2, {
+        where: {
+          subscriptionId,
+          date: expectedSkipDate,
+          status: DeliveryStatus.PENDING,
+          notes: { not: null },
+        },
+        data: {
+          status: DeliveryStatus.CANCELLED,
+        },
+      });
       expect(result).toEqual(mockCreatedSkipDate);
+    });
+
+    it('should roll back skip date creation if cancelling matching pending delivery fails', async () => {
+      prisma.subscription.findUnique.mockResolvedValue(mockActiveSubscription);
+      prisma.subscriptionSkipDate.findUnique.mockResolvedValue(null);
+      prisma.subscriptionSkipDate.create.mockResolvedValue(mockCreatedSkipDate);
+      prisma.delivery.updateMany.mockRejectedValue(new Error('DB failure'));
+
+      await expect(
+        service.addSkipDate(userId, subscriptionId, validDto),
+      ).rejects.toThrow('DB failure');
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
     });
 
     it('should successfully add a skip date when optional reason is omitted', async () => {

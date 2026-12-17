@@ -13,11 +13,13 @@ import {
 import {
   AdminDeliveryItem,
   DeliveryService,
+  DeliverySummary,
   PaginatedAdminDeliveries,
   PaginatedCustomerDeliveries,
 } from 'src/delivery/delivery/delivery.service';
 import { AdminDeliveryQueryDto } from 'src/delivery/dto/admin-delivery-query.dto';
 import { CustomerDeliveryQueryDto } from 'src/delivery/dto/customer-delivery-query.dto';
+import { DeliverySummaryQueryDto } from 'src/delivery/dto/delivery-summary-query.dto';
 import { GenerateDeliveryDto } from 'src/delivery/dto/generate-delivery.dto';
 import { UpdateDeliveryDto } from 'src/delivery/dto/update-delivery.dto';
 
@@ -41,6 +43,10 @@ describe('DeliveryController', () => {
     getAdminDeliveries: jest.Mock<
       Promise<PaginatedAdminDeliveries>,
       [AdminDeliveryQueryDto?]
+    >;
+    getDeliverySummary: jest.Mock<
+      Promise<DeliverySummary>,
+      [DeliverySummaryQueryDto?]
     >;
     getDeliveryById: jest.Mock<Promise<AdminDeliveryItem>, [string]>;
     updateDelivery: jest.Mock<
@@ -74,6 +80,10 @@ describe('DeliveryController', () => {
       Promise<PaginatedAdminDeliveries>,
       [AdminDeliveryQueryDto?]
     >;
+    getDeliverySummary: jest.Mock<
+      Promise<DeliverySummary>,
+      [DeliverySummaryQueryDto?]
+    >;
     getDeliveryById: jest.Mock<Promise<AdminDeliveryItem>, [string]>;
     updateDelivery: jest.Mock<
       Promise<AdminDeliveryItem>,
@@ -91,6 +101,10 @@ describe('DeliveryController', () => {
     getAdminDeliveries: jest.fn<
       Promise<PaginatedAdminDeliveries>,
       [AdminDeliveryQueryDto?]
+    >(),
+    getDeliverySummary: jest.fn<
+      Promise<DeliverySummary>,
+      [DeliverySummaryQueryDto?]
     >(),
     getDeliveryById: jest.fn<Promise<AdminDeliveryItem>, [string]>(),
     updateDelivery: jest.fn<
@@ -287,12 +301,38 @@ describe('DeliveryController', () => {
       },
     };
 
-    it('findAll should delegate to deliveryService.getAdminDeliveries with query', async () => {
+    it('getSummary should delegate to deliveryService.getDeliverySummary with query', async () => {
+      const query: DeliverySummaryQueryDto = { date: '2026-12-16' };
+      const mockSummary: DeliverySummary = {
+        date: '2026-12-16',
+        totalDeliveries: 5,
+        totalQuantity: 10,
+        countsByStatus: {
+          PENDING: 2,
+          OUT_FOR_DELIVERY: 1,
+          DELIVERED: 2,
+          MISSED: 0,
+          CANCELLED: 0,
+        },
+      };
+      deliveryService.getDeliverySummary.mockResolvedValue(mockSummary);
+
+      const result = await controller.getSummary(query);
+
+      expect(deliveryService.getDeliverySummary).toHaveBeenCalledWith(query);
+      expect(result).toEqual(mockSummary);
+    });
+
+    it('findAll should delegate to deliveryService.getAdminDeliveries with query including enhanced filters', async () => {
       const query: AdminDeliveryQueryDto = {
         page: 1,
         limit: 10,
-        date: '2026-12-16',
+        fromDate: '2026-12-01',
+        toDate: '2026-12-17',
         status: DeliveryStatus.PENDING,
+        search: 'niyas',
+        customerId: 'user-123',
+        subscriptionId: 'sub-1',
       };
       deliveryService.getAdminDeliveries.mockResolvedValue(
         mockPaginatedAdminDeliveries,
@@ -354,9 +394,10 @@ describe('DeliveryController', () => {
       expect(guards).toContain(RolesGuard);
     });
 
-    it('should have ADMIN and SUPER_ADMIN roles applied to generate, findAll, findOne, and update endpoints', () => {
+    it('should have ADMIN and SUPER_ADMIN roles applied to generate, getSummary, findAll, findOne, and update endpoints', () => {
       for (const methodName of [
         'generate',
+        'getSummary',
         'findAll',
         'findOne',
         'update',
@@ -384,7 +425,7 @@ describe('DeliveryController', () => {
       expect(Reflect.getMetadata(ROLES_KEY, getPreviousMethod)).toBeUndefined();
     });
 
-    it('should declare upcoming and previous routes before :id route', () => {
+    it('should declare upcoming, previous, and summary routes before :id route', () => {
       const prototypeMethods = Object.getOwnPropertyNames(
         DeliveryController.prototype,
       );
@@ -392,6 +433,9 @@ describe('DeliveryController', () => {
         prototypeMethods.indexOf('findOne'),
       );
       expect(prototypeMethods.indexOf('getPrevious')).toBeLessThan(
+        prototypeMethods.indexOf('findOne'),
+      );
+      expect(prototypeMethods.indexOf('getSummary')).toBeLessThan(
         prototypeMethods.indexOf('findOne'),
       );
     });

@@ -9,4 +9,7 @@ export const DELIVERY_MESSAGES = {
   INVALID_STATUS_TRANSITION: 'Invalid delivery status transition',
   INVALID_DATE_FORMAT: 'Date must be in YYYY-MM-DD format',
   INVALID_CALENDAR_DATE: 'Please provide a valid calendar date',
+  CONFLICTING_DATE_FILTERS:
+    'Cannot combine exact date filter with fromDate or toDate',
+  INVALID_DATE_RANGE: 'fromDate cannot be later than toDate',
 } as const;

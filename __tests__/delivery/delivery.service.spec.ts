@@ -12,6 +12,7 @@ import { PrismaService } from 'src/prisma/prisma.service';
 import { DeliveryService } from 'src/delivery/delivery/delivery.service';
 import { AdminDeliveryQueryDto } from 'src/delivery/dto/admin-delivery-query.dto';
 import { CustomerDeliveryQueryDto } from 'src/delivery/dto/customer-delivery-query.dto';
+import { DeliverySummaryQueryDto } from 'src/delivery/dto/delivery-summary-query.dto';
 import { UpdateDeliveryDto } from 'src/delivery/dto/update-delivery.dto';
 
 function makeDelivery(overrides: Partial<Delivery> = {}): Delivery {
@@ -63,6 +64,7 @@ describe('DeliveryService', () => {
       findUniqueOrThrow: jest.Mock;
       update: jest.Mock;
       updateMany: jest.Mock;
+      groupBy: jest.Mock;
     };
   };
 
@@ -73,6 +75,7 @@ describe('DeliveryService', () => {
     findUniqueOrThrow: jest.fn(),
     update: jest.fn(),
     updateMany: jest.fn(),
+    groupBy: jest.fn(),
   };
 
   const mockPrismaService = {
@@ -644,6 +647,331 @@ describe('DeliveryService', () => {
         },
       });
     });
+
+    it('should filter by fromDate only (inclusive)', async () => {
+      prisma.delivery.findMany.mockResolvedValue([]);
+      prisma.delivery.count.mockResolvedValue(0);
+
+      await service.getAdminDeliveries({ fromDate: '2026-12-01' });
+
+      expect(prisma.delivery.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            date: { gte: new Date('2026-12-01T00:00:00.000Z') },
+          },
+        }),
+      );
+    });
+
+    it('should filter by toDate only (inclusive)', async () => {
+      prisma.delivery.findMany.mockResolvedValue([]);
+      prisma.delivery.count.mockResolvedValue(0);
+
+      await service.getAdminDeliveries({ toDate: '2026-12-17' });
+
+      expect(prisma.delivery.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            date: { lte: new Date('2026-12-17T00:00:00.000Z') },
+          },
+        }),
+      );
+    });
+
+    it('should filter by inclusive date range when both fromDate and toDate are provided (including equal dates)', async () => {
+      prisma.delivery.findMany.mockResolvedValue([]);
+      prisma.delivery.count.mockResolvedValue(0);
+
+      await service.getAdminDeliveries({
+        fromDate: '2026-12-01',
+        toDate: '2026-12-17',
+      });
+
+      expect(prisma.delivery.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            date: {
+              gte: new Date('2026-12-01T00:00:00.000Z'),
+              lte: new Date('2026-12-17T00:00:00.000Z'),
+            },
+          },
+        }),
+      );
+
+      await service.getAdminDeliveries({
+        fromDate: '2026-12-16',
+        toDate: '2026-12-16',
+      });
+
+      expect(prisma.delivery.findMany).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          where: {
+            date: {
+              gte: new Date('2026-12-16T00:00:00.000Z'),
+              lte: new Date('2026-12-16T00:00:00.000Z'),
+            },
+          },
+        }),
+      );
+    });
+
+    it('should reject invalid date formats and invalid calendar dates for fromDate and toDate', async () => {
+      await expect(
+        service.getAdminDeliveries({ fromDate: '12-01-2026' }),
+      ).rejects.toThrow(
+        new BadRequestException(DELIVERY_MESSAGES.INVALID_DATE_FORMAT),
+      );
+
+      await expect(
+        service.getAdminDeliveries({ toDate: '2026-02-31' }),
+      ).rejects.toThrow(
+        new BadRequestException(DELIVERY_MESSAGES.INVALID_CALENDAR_DATE),
+      );
+
+      expect(prisma.delivery.findMany).not.toHaveBeenCalled();
+    });
+
+    it('should reject when fromDate is later than toDate', async () => {
+      await expect(
+        service.getAdminDeliveries({
+          fromDate: '2026-12-18',
+          toDate: '2026-12-17',
+        }),
+      ).rejects.toThrow(
+        new BadRequestException(DELIVERY_MESSAGES.INVALID_DATE_RANGE),
+      );
+
+      expect(prisma.delivery.findMany).not.toHaveBeenCalled();
+    });
+
+    it('should reject combining exact date with fromDate or toDate', async () => {
+      await expect(
+        service.getAdminDeliveries({
+          date: '2026-12-16',
+          fromDate: '2026-12-01',
+        }),
+      ).rejects.toThrow(
+        new BadRequestException(DELIVERY_MESSAGES.CONFLICTING_DATE_FILTERS),
+      );
+
+      await expect(
+        service.getAdminDeliveries({
+          date: '2026-12-16',
+          toDate: '2026-12-17',
+        }),
+      ).rejects.toThrow(
+        new BadRequestException(DELIVERY_MESSAGES.CONFLICTING_DATE_FILTERS),
+      );
+
+      expect(prisma.delivery.findMany).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['customer name', 'Niyas'],
+      ['customer phone', '+919876543210'],
+      ['customer email', 'niyas@example.com'],
+      ['case-insensitive term', '  NIYAS  '],
+    ])(
+      'should filter across customer name, phone, and email for %s using case-insensitive contains',
+      async (_label, searchInput) => {
+        prisma.delivery.findMany.mockResolvedValue([
+          makeDeliveryWithCustomer(),
+        ]);
+        prisma.delivery.count.mockResolvedValue(1);
+
+        const result = await service.getAdminDeliveries({
+          search: searchInput,
+        });
+
+        const expectedTerm = searchInput.trim();
+        expect(prisma.delivery.findMany).toHaveBeenCalledWith({
+          where: {
+            subscription: {
+              user: {
+                OR: [
+                  { name: { contains: expectedTerm, mode: 'insensitive' } },
+                  { phone: { contains: expectedTerm, mode: 'insensitive' } },
+                  { email: { contains: expectedTerm, mode: 'insensitive' } },
+                ],
+              },
+            },
+          },
+          skip: 0,
+          take: 10,
+          orderBy: [{ date: 'desc' }, { createdAt: 'desc' }],
+          include: expectedAdminInclude,
+        });
+        expect(result.data[0].customer).toEqual({
+          id: 'user-123',
+          name: 'Niyas',
+          phone: '+919876543210',
+          email: 'niyas@example.com',
+        });
+      },
+    );
+
+    it('should ignore whitespace-only search input', async () => {
+      prisma.delivery.findMany.mockResolvedValue([]);
+      prisma.delivery.count.mockResolvedValue(0);
+
+      await service.getAdminDeliveries({ search: '   ' });
+
+      expect(prisma.delivery.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {},
+        }),
+      );
+    });
+
+    it('should filter by customerId', async () => {
+      prisma.delivery.findMany.mockResolvedValue([]);
+      prisma.delivery.count.mockResolvedValue(0);
+
+      await service.getAdminDeliveries({ customerId: 'user-123' });
+
+      expect(prisma.delivery.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            subscription: {
+              userId: 'user-123',
+            },
+          },
+        }),
+      );
+    });
+
+    it('should filter by subscriptionId', async () => {
+      prisma.delivery.findMany.mockResolvedValue([]);
+      prisma.delivery.count.mockResolvedValue(0);
+
+      await service.getAdminDeliveries({ subscriptionId: 'sub-1' });
+
+      expect(prisma.delivery.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            subscriptionId: 'sub-1',
+          },
+        }),
+      );
+    });
+
+    it('should combine search with status using AND semantics', async () => {
+      prisma.delivery.findMany.mockResolvedValue([]);
+      prisma.delivery.count.mockResolvedValue(0);
+
+      await service.getAdminDeliveries({
+        search: 'John',
+        status: DeliveryStatus.PENDING,
+      });
+
+      expect(prisma.delivery.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            status: DeliveryStatus.PENDING,
+            subscription: {
+              user: {
+                OR: [
+                  { name: { contains: 'John', mode: 'insensitive' } },
+                  { phone: { contains: 'John', mode: 'insensitive' } },
+                  { email: { contains: 'John', mode: 'insensitive' } },
+                ],
+              },
+            },
+          },
+        }),
+      );
+    });
+
+    it('should combine date range with status using AND semantics', async () => {
+      prisma.delivery.findMany.mockResolvedValue([]);
+      prisma.delivery.count.mockResolvedValue(0);
+
+      await service.getAdminDeliveries({
+        fromDate: '2026-12-01',
+        toDate: '2026-12-17',
+        status: DeliveryStatus.DELIVERED,
+      });
+
+      expect(prisma.delivery.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            date: {
+              gte: new Date('2026-12-01T00:00:00.000Z'),
+              lte: new Date('2026-12-17T00:00:00.000Z'),
+            },
+            status: DeliveryStatus.DELIVERED,
+          },
+        }),
+      );
+    });
+
+    it('should combine customerId with subscriptionId using AND semantics', async () => {
+      prisma.delivery.findMany.mockResolvedValue([]);
+      prisma.delivery.count.mockResolvedValue(0);
+
+      await service.getAdminDeliveries({
+        customerId: 'user-123',
+        subscriptionId: 'sub-1',
+      });
+
+      expect(prisma.delivery.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            subscriptionId: 'sub-1',
+            subscription: {
+              userId: 'user-123',
+            },
+          },
+        }),
+      );
+    });
+
+    it('should combine date range, status, customerId, subscriptionId, and search using AND semantics', async () => {
+      prisma.delivery.findMany.mockResolvedValue([makeDeliveryWithCustomer()]);
+      prisma.delivery.count.mockResolvedValue(1);
+
+      const result = await service.getAdminDeliveries({
+        page: 2,
+        limit: 5,
+        fromDate: '2026-12-01',
+        toDate: '2026-12-17',
+        status: DeliveryStatus.OUT_FOR_DELIVERY,
+        customerId: 'user-123',
+        subscriptionId: 'sub-1',
+        search: 'niyas',
+      });
+
+      expect(prisma.delivery.findMany).toHaveBeenCalledWith({
+        where: {
+          date: {
+            gte: new Date('2026-12-01T00:00:00.000Z'),
+            lte: new Date('2026-12-17T00:00:00.000Z'),
+          },
+          status: DeliveryStatus.OUT_FOR_DELIVERY,
+          subscriptionId: 'sub-1',
+          subscription: {
+            userId: 'user-123',
+            user: {
+              OR: [
+                { name: { contains: 'niyas', mode: 'insensitive' } },
+                { phone: { contains: 'niyas', mode: 'insensitive' } },
+                { email: { contains: 'niyas', mode: 'insensitive' } },
+              ],
+            },
+          },
+        },
+        skip: 5,
+        take: 5,
+        orderBy: [{ date: 'desc' }, { createdAt: 'desc' }],
+        include: expectedAdminInclude,
+      });
+      expect(result.meta).toEqual({
+        page: 2,
+        limit: 5,
+        total: 1,
+        totalPages: 1,
+      });
+    });
   });
 
   describe('getDeliveryById', () => {
@@ -977,6 +1305,186 @@ describe('DeliveryService', () => {
     });
   });
 
+  describe('getDeliverySummary', () => {
+    it('should return totalDeliveries, totalQuantity, and all status counts for a date containing deliveries', async () => {
+      prisma.delivery.groupBy.mockResolvedValue([
+        {
+          status: DeliveryStatus.PENDING,
+          _count: { _all: 4 },
+          _sum: { quantity: 7 },
+        },
+        {
+          status: DeliveryStatus.OUT_FOR_DELIVERY,
+          _count: { _all: 2 },
+          _sum: { quantity: 5 },
+        },
+        {
+          status: DeliveryStatus.DELIVERED,
+          _count: { _all: 10 },
+          _sum: { quantity: 18 },
+        },
+        {
+          status: DeliveryStatus.MISSED,
+          _count: { _all: 1 },
+          _sum: { quantity: 2 },
+        },
+        {
+          status: DeliveryStatus.CANCELLED,
+          _count: { _all: 3 },
+          _sum: { quantity: 4 },
+        },
+      ]);
+
+      const result = await service.getDeliverySummary({ date: '2026-12-16' });
+
+      expect(prisma.delivery.groupBy).toHaveBeenCalledWith({
+        by: ['status'],
+        where: {
+          date: new Date('2026-12-16T00:00:00.000Z'),
+        },
+        _count: { _all: true },
+        _sum: { quantity: true },
+      });
+      expect(result).toEqual({
+        date: '2026-12-16',
+        totalDeliveries: 20,
+        totalQuantity: 36,
+        countsByStatus: {
+          PENDING: 4,
+          OUT_FOR_DELIVERY: 2,
+          DELIVERED: 10,
+          MISSED: 1,
+          CANCELLED: 3,
+        },
+      });
+    });
+
+    it('should return 0 for missing statuses when only some statuses exist', async () => {
+      prisma.delivery.groupBy.mockResolvedValue([
+        {
+          status: DeliveryStatus.PENDING,
+          _count: { _all: 3 },
+          _sum: { quantity: 6 },
+        },
+        {
+          status: DeliveryStatus.DELIVERED,
+          _count: { _all: 5 },
+          _sum: { quantity: 9 },
+        },
+      ]);
+
+      const result = await service.getDeliverySummary({ date: '2026-12-16' });
+
+      expect(result).toEqual({
+        date: '2026-12-16',
+        totalDeliveries: 8,
+        totalQuantity: 15,
+        countsByStatus: {
+          PENDING: 3,
+          OUT_FOR_DELIVERY: 0,
+          DELIVERED: 5,
+          MISSED: 0,
+          CANCELLED: 0,
+        },
+      });
+    });
+
+    it('should return zero totals and all status counts as zero for an empty date', async () => {
+      prisma.delivery.groupBy.mockResolvedValue([]);
+
+      const result = await service.getDeliverySummary({ date: '2026-12-25' });
+
+      expect(result).toEqual({
+        date: '2026-12-25',
+        totalDeliveries: 0,
+        totalQuantity: 0,
+        countsByStatus: {
+          PENDING: 0,
+          OUT_FOR_DELIVERY: 0,
+          DELIVERED: 0,
+          MISSED: 0,
+          CANCELLED: 0,
+        },
+      });
+    });
+
+    it('should default date to today in Asia/Kolkata across midnight boundaries', async () => {
+      prisma.delivery.groupBy.mockResolvedValue([]);
+
+      // 23:45 IST on Dec 15
+      jest.useFakeTimers().setSystemTime(new Date('2026-12-15T18:15:00.000Z'));
+      const beforeMidnight = await service.getDeliverySummary();
+      expect(beforeMidnight.date).toBe('2026-12-15');
+      expect(prisma.delivery.groupBy).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          where: { date: new Date('2026-12-15T00:00:00.000Z') },
+        }),
+      );
+
+      // 00:15 IST on Dec 16
+      jest.setSystemTime(new Date('2026-12-15T18:45:00.000Z'));
+      const afterMidnight = await service.getDeliverySummary();
+      expect(afterMidnight.date).toBe('2026-12-16');
+      expect(prisma.delivery.groupBy).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          where: { date: new Date('2026-12-16T00:00:00.000Z') },
+        }),
+      );
+    });
+
+    it('should reject invalid date formats and invalid calendar dates in service', async () => {
+      await expect(
+        service.getDeliverySummary({ date: '16-12-2026' }),
+      ).rejects.toThrow(
+        new BadRequestException(DELIVERY_MESSAGES.INVALID_DATE_FORMAT),
+      );
+
+      await expect(
+        service.getDeliverySummary({ date: '2026-02-31' }),
+      ).rejects.toThrow(
+        new BadRequestException(DELIVERY_MESSAGES.INVALID_CALENDAR_DATE),
+      );
+
+      expect(prisma.delivery.groupBy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('DeliverySummaryQueryDto validation', () => {
+    it('should accept omitted date and valid YYYY-MM-DD date', async () => {
+      expect(
+        await validate(plainToInstance(DeliverySummaryQueryDto, {})),
+      ).toHaveLength(0);
+
+      expect(
+        await validate(
+          plainToInstance(DeliverySummaryQueryDto, { date: '2026-12-16' }),
+        ),
+      ).toHaveLength(0);
+    });
+
+    it('should reject invalid date formats and invalid calendar dates', async () => {
+      expect(
+        await validate(
+          plainToInstance(DeliverySummaryQueryDto, { date: '2026/12/16' }),
+        ),
+      ).toHaveLength(1);
+
+      expect(
+        await validate(
+          plainToInstance(DeliverySummaryQueryDto, {
+            date: '2026-12-16T00:00:00Z',
+          }),
+        ),
+      ).toHaveLength(1);
+
+      expect(
+        await validate(
+          plainToInstance(DeliverySummaryQueryDto, { date: '2026-02-30' }),
+        ),
+      ).toHaveLength(1);
+    });
+  });
+
   describe('AdminDeliveryQueryDto and UpdateDeliveryDto validation', () => {
     it('AdminDeliveryQueryDto should validate valid date, status, page, and limit', async () => {
       const dto = plainToInstance(AdminDeliveryQueryDto, {
@@ -990,6 +1498,56 @@ describe('DeliveryService', () => {
       expect(errors).toHaveLength(0);
       expect(dto.page).toBe(2);
       expect(dto.limit).toBe(15);
+    });
+
+    it('AdminDeliveryQueryDto should validate and trim fromDate, toDate, search, customerId, and subscriptionId', async () => {
+      const dto = plainToInstance(AdminDeliveryQueryDto, {
+        fromDate: '2026-12-01',
+        toDate: '2026-12-17',
+        search: '  John Doe  ',
+        customerId: '  user-123  ',
+        subscriptionId: '  sub-1  ',
+      });
+      const errors = await validate(dto);
+
+      expect(errors).toHaveLength(0);
+      expect(dto.fromDate).toBe('2026-12-01');
+      expect(dto.toDate).toBe('2026-12-17');
+      expect(dto.search).toBe('John Doe');
+      expect(dto.customerId).toBe('user-123');
+      expect(dto.subscriptionId).toBe('sub-1');
+    });
+
+    it('AdminDeliveryQueryDto should reject invalid fromDate/toDate, overlong search, and empty customerId/subscriptionId', async () => {
+      expect(
+        await validate(
+          plainToInstance(AdminDeliveryQueryDto, { fromDate: '2026-02-31' }),
+        ),
+      ).toHaveLength(1);
+
+      expect(
+        await validate(
+          plainToInstance(AdminDeliveryQueryDto, { toDate: '17-12-2026' }),
+        ),
+      ).toHaveLength(1);
+
+      expect(
+        await validate(
+          plainToInstance(AdminDeliveryQueryDto, { search: 'a'.repeat(101) }),
+        ),
+      ).toHaveLength(1);
+
+      expect(
+        await validate(
+          plainToInstance(AdminDeliveryQueryDto, { customerId: '   ' }),
+        ),
+      ).toHaveLength(1);
+
+      expect(
+        await validate(
+          plainToInstance(AdminDeliveryQueryDto, { subscriptionId: '' }),
+        ),
+      ).toHaveLength(1);
     });
 
     it('AdminDeliveryQueryDto should reject invalid date formats and invalid status', async () => {

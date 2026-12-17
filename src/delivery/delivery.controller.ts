@@ -18,6 +18,7 @@ import { DeliveryGeneratorService } from './delivery-generator/delivery-generato
 import { DeliveryService } from './delivery/delivery.service';
 import { AdminDeliveryQueryDto } from './dto/admin-delivery-query.dto';
 import { CustomerDeliveryQueryDto } from './dto/customer-delivery-query.dto';
+import { DeliverySummaryQueryDto } from './dto/delivery-summary-query.dto';
 import { GenerateDeliveryDto } from './dto/generate-delivery.dto';
 import { UpdateDeliveryDto } from './dto/update-delivery.dto';
 
@@ -49,6 +50,12 @@ export class DeliveryController {
     @Query() query: CustomerDeliveryQueryDto,
   ) {
     return this.deliveryService.getPreviousDeliveries(req.user.userId, query);
+  }
+
+  @Get('summary')
+  @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
+  async getSummary(@Query() query: DeliverySummaryQueryDto) {
+    return this.deliveryService.getDeliverySummary(query);
   }
 
   @Get()

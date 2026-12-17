@@ -15,6 +15,7 @@ import {
 import { PrismaService } from 'src/prisma/prisma.service';
 import { AdminDeliveryQueryDto } from '../dto/admin-delivery-query.dto';
 import { CustomerDeliveryQueryDto } from '../dto/customer-delivery-query.dto';
+import { DeliverySummaryQueryDto } from '../dto/delivery-summary-query.dto';
 import { UpdateDeliveryDto } from '../dto/update-delivery.dto';
 
 export interface CustomerDeliveryAddressSnapshot {
@@ -71,6 +72,13 @@ export interface PaginatedAdminDeliveries {
     total: number;
     totalPages: number;
   };
+}
+
+export interface DeliverySummary {
+  date: string;
+  totalDeliveries: number;
+  totalQuantity: number;
+  countsByStatus: Record<DeliveryStatus, number>;
 }
 
 const ADMIN_DELIVERY_INCLUDE = {
@@ -173,6 +181,59 @@ export class DeliveryService {
     );
   }
 
+  async getDeliverySummary(
+    query: DeliverySummaryQueryDto = {},
+  ): Promise<DeliverySummary> {
+    const targetDate =
+      query.date !== undefined
+        ? this.parseAdminCalendarDate(query.date)
+        : getTodayUtcMidnightInKolkata();
+
+    const dateStr =
+      query.date !== undefined
+        ? query.date
+        : toCalendarDateString(targetDate, DEFAULT_TIME_ZONE);
+
+    const grouped = await this.prisma.delivery.groupBy({
+      by: ['status'],
+      where: {
+        date: targetDate,
+      },
+      _count: {
+        _all: true,
+      },
+      _sum: {
+        quantity: true,
+      },
+    });
+
+    const countsByStatus: Record<DeliveryStatus, number> = {
+      [DeliveryStatus.PENDING]: 0,
+      [DeliveryStatus.OUT_FOR_DELIVERY]: 0,
+      [DeliveryStatus.DELIVERED]: 0,
+      [DeliveryStatus.MISSED]: 0,
+      [DeliveryStatus.CANCELLED]: 0,
+    };
+
+    let totalDeliveries = 0;
+    let totalQuantity = 0;
+
+    for (const row of grouped) {
+      const count = row._count._all;
+      const quantity = row._sum.quantity ?? 0;
+      countsByStatus[row.status] = count;
+      totalDeliveries += count;
+      totalQuantity += quantity;
+    }
+
+    return {
+      date: dateStr,
+      totalDeliveries,
+      totalQuantity,
+      countsByStatus,
+    };
+  }
+
   async getAdminDeliveries(
     query: AdminDeliveryQueryDto = {},
   ): Promise<PaginatedAdminDeliveries> {
@@ -180,17 +241,7 @@ export class DeliveryService {
     const limit = query.limit ?? 10;
     const skip = (page - 1) * limit;
 
-    const where: Prisma.DeliveryWhereInput = {
-      ...(query.date !== undefined && {
-        date: parseCalendarDateToUtcMidnight(query.date, {
-          invalidFormat: DELIVERY_MESSAGES.INVALID_DATE_FORMAT,
-          invalidDate: DELIVERY_MESSAGES.INVALID_CALENDAR_DATE,
-        }),
-      }),
-      ...(query.status !== undefined && {
-        status: query.status,
-      }),
-    };
+    const where = this.buildAdminDeliveryWhere(query);
 
     const [deliveries, total] = await this.prisma.$transaction([
       this.prisma.delivery.findMany({
@@ -313,6 +364,111 @@ export class DeliveryService {
         DELIVERY_MESSAGES.INVALID_STATUS_TRANSITION,
       );
     }
+  }
+
+  private parseAdminCalendarDate(dateStr: string): Date {
+    return parseCalendarDateToUtcMidnight(dateStr, {
+      invalidFormat: DELIVERY_MESSAGES.INVALID_DATE_FORMAT,
+      invalidDate: DELIVERY_MESSAGES.INVALID_CALENDAR_DATE,
+    });
+  }
+
+  private buildAdminDateFilter(
+    query: AdminDeliveryQueryDto,
+  ): Prisma.DeliveryWhereInput['date'] {
+    if (
+      query.date !== undefined &&
+      (query.fromDate !== undefined || query.toDate !== undefined)
+    ) {
+      throw new BadRequestException(DELIVERY_MESSAGES.CONFLICTING_DATE_FILTERS);
+    }
+
+    if (query.date !== undefined) {
+      return this.parseAdminCalendarDate(query.date);
+    }
+
+    if (query.fromDate === undefined && query.toDate === undefined) {
+      return undefined;
+    }
+
+    const fromDate =
+      query.fromDate !== undefined
+        ? this.parseAdminCalendarDate(query.fromDate)
+        : undefined;
+    const toDate =
+      query.toDate !== undefined
+        ? this.parseAdminCalendarDate(query.toDate)
+        : undefined;
+
+    if (fromDate && toDate && fromDate.getTime() > toDate.getTime()) {
+      throw new BadRequestException(DELIVERY_MESSAGES.INVALID_DATE_RANGE);
+    }
+
+    return {
+      ...(fromDate !== undefined && { gte: fromDate }),
+      ...(toDate !== undefined && { lte: toDate }),
+    };
+  }
+
+  private buildAdminDeliveryWhere(
+    query: AdminDeliveryQueryDto,
+  ): Prisma.DeliveryWhereInput {
+    const dateFilter = this.buildAdminDateFilter(query);
+    const trimmedSubscriptionId = query.subscriptionId?.trim();
+    const trimmedCustomerId = query.customerId?.trim();
+    const trimmedSearch = query.search?.trim();
+
+    const userFilter: Prisma.UserWhereInput | undefined = trimmedSearch
+      ? {
+          OR: [
+            {
+              name: {
+                contains: trimmedSearch,
+                mode: 'insensitive',
+              },
+            },
+            {
+              phone: {
+                contains: trimmedSearch,
+                mode: 'insensitive',
+              },
+            },
+            {
+              email: {
+                contains: trimmedSearch,
+                mode: 'insensitive',
+              },
+            },
+          ],
+        }
+      : undefined;
+
+    const subscriptionFilter: Prisma.SubscriptionWhereInput | undefined =
+      trimmedCustomerId || userFilter
+        ? {
+            ...(trimmedCustomerId && {
+              userId: trimmedCustomerId,
+            }),
+            ...(userFilter && {
+              user: userFilter,
+            }),
+          }
+        : undefined;
+
+    return {
+      ...(dateFilter !== undefined && {
+        date: dateFilter,
+      }),
+      ...(query.status !== undefined && {
+        status: query.status,
+      }),
+      ...(trimmedSubscriptionId && {
+        subscriptionId: trimmedSubscriptionId,
+      }),
+      ...(subscriptionFilter !== undefined && {
+        subscription: subscriptionFilter,
+      }),
+    };
   }
 
   private async findPaginatedDeliveries(

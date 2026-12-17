@@ -17,6 +17,7 @@ import type { AuthenticatedRequest } from 'src/auth/types/authenticated-request'
 import { DeliveryGeneratorService } from './delivery-generator/delivery-generator.service';
 import { DeliveryService } from './delivery/delivery.service';
 import { AdminDeliveryQueryDto } from './dto/admin-delivery-query.dto';
+import { BulkUpdateDeliveryStatusDto } from './dto/bulk-update-delivery-status.dto';
 import { CustomerDeliveryQueryDto } from './dto/customer-delivery-query.dto';
 import { DeliverySummaryQueryDto } from './dto/delivery-summary-query.dto';
 import { GenerateDeliveryDto } from './dto/generate-delivery.dto';
@@ -68,6 +69,12 @@ export class DeliveryController {
   @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
   async findOne(@Param('id') id: string) {
     return this.deliveryService.getDeliveryById(id);
+  }
+
+  @Patch('bulk-status')
+  @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
+  async bulkUpdateStatus(@Body() dto: BulkUpdateDeliveryStatusDto) {
+    return this.deliveryService.bulkUpdateStatus(dto);
   }
 
   @Patch(':id')

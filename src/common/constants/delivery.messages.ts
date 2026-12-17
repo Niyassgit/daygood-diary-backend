@@ -12,4 +12,5 @@ export const DELIVERY_MESSAGES = {
   CONFLICTING_DATE_FILTERS:
     'Cannot combine exact date filter with fromDate or toDate',
   INVALID_DATE_RANGE: 'fromDate cannot be later than toDate',
+  DUPLICATE_DELIVERY_IDS: 'Duplicate delivery IDs are not allowed',
 } as const;

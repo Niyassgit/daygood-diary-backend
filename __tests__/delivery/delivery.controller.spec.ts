@@ -12,12 +12,14 @@ import {
 } from 'src/delivery/delivery-generator/delivery-generator.service';
 import {
   AdminDeliveryItem,
+  BulkUpdateDeliveryStatusResponse,
   DeliveryService,
   DeliverySummary,
   PaginatedAdminDeliveries,
   PaginatedCustomerDeliveries,
 } from 'src/delivery/delivery/delivery.service';
 import { AdminDeliveryQueryDto } from 'src/delivery/dto/admin-delivery-query.dto';
+import { BulkUpdateDeliveryStatusDto } from 'src/delivery/dto/bulk-update-delivery-status.dto';
 import { CustomerDeliveryQueryDto } from 'src/delivery/dto/customer-delivery-query.dto';
 import { DeliverySummaryQueryDto } from 'src/delivery/dto/delivery-summary-query.dto';
 import { GenerateDeliveryDto } from 'src/delivery/dto/generate-delivery.dto';
@@ -49,6 +51,10 @@ describe('DeliveryController', () => {
       [DeliverySummaryQueryDto?]
     >;
     getDeliveryById: jest.Mock<Promise<AdminDeliveryItem>, [string]>;
+    bulkUpdateStatus: jest.Mock<
+      Promise<BulkUpdateDeliveryStatusResponse>,
+      [BulkUpdateDeliveryStatusDto]
+    >;
     updateDelivery: jest.Mock<
       Promise<AdminDeliveryItem>,
       [string, UpdateDeliveryDto]
@@ -85,6 +91,10 @@ describe('DeliveryController', () => {
       [DeliverySummaryQueryDto?]
     >;
     getDeliveryById: jest.Mock<Promise<AdminDeliveryItem>, [string]>;
+    bulkUpdateStatus: jest.Mock<
+      Promise<BulkUpdateDeliveryStatusResponse>,
+      [BulkUpdateDeliveryStatusDto]
+    >;
     updateDelivery: jest.Mock<
       Promise<AdminDeliveryItem>,
       [string, UpdateDeliveryDto]
@@ -107,6 +117,10 @@ describe('DeliveryController', () => {
       [DeliverySummaryQueryDto?]
     >(),
     getDeliveryById: jest.fn<Promise<AdminDeliveryItem>, [string]>(),
+    bulkUpdateStatus: jest.fn<
+      Promise<BulkUpdateDeliveryStatusResponse>,
+      [BulkUpdateDeliveryStatusDto]
+    >(),
     updateDelivery: jest.fn<
       Promise<AdminDeliveryItem>,
       [string, UpdateDeliveryDto]
@@ -363,6 +377,37 @@ describe('DeliveryController', () => {
       );
     });
 
+    it('bulkUpdateStatus should delegate to deliveryService.bulkUpdateStatus with dto', async () => {
+      const dto: BulkUpdateDeliveryStatusDto = {
+        deliveryIds: ['del-1', 'del-2'],
+        status: DeliveryStatus.OUT_FOR_DELIVERY,
+        notes: 'Morning dispatch',
+      };
+      const mockResponse: BulkUpdateDeliveryStatusResponse = {
+        totalRequested: 2,
+        succeeded: 2,
+        failed: 0,
+        results: [
+          {
+            deliveryId: 'del-1',
+            success: true,
+            data: { id: 'del-1', status: DeliveryStatus.OUT_FOR_DELIVERY },
+          },
+          {
+            deliveryId: 'del-2',
+            success: true,
+            data: { id: 'del-2', status: DeliveryStatus.OUT_FOR_DELIVERY },
+          },
+        ],
+      };
+      deliveryService.bulkUpdateStatus.mockResolvedValue(mockResponse);
+
+      const result = await controller.bulkUpdateStatus(dto);
+
+      expect(deliveryService.bulkUpdateStatus).toHaveBeenCalledWith(dto);
+      expect(result).toEqual(mockResponse);
+    });
+
     it('update should delegate to deliveryService.updateDelivery with id and dto', async () => {
       const dto: UpdateDeliveryDto = {
         status: DeliveryStatus.DELIVERED,
@@ -394,12 +439,13 @@ describe('DeliveryController', () => {
       expect(guards).toContain(RolesGuard);
     });
 
-    it('should have ADMIN and SUPER_ADMIN roles applied to generate, getSummary, findAll, findOne, and update endpoints', () => {
+    it('should have ADMIN and SUPER_ADMIN roles applied to generate, getSummary, findAll, findOne, bulkUpdateStatus, and update endpoints', () => {
       for (const methodName of [
         'generate',
         'getSummary',
         'findAll',
         'findOne',
+        'bulkUpdateStatus',
         'update',
       ] as const) {
         const method = Object.getOwnPropertyDescriptor(
@@ -425,7 +471,7 @@ describe('DeliveryController', () => {
       expect(Reflect.getMetadata(ROLES_KEY, getPreviousMethod)).toBeUndefined();
     });
 
-    it('should declare upcoming, previous, and summary routes before :id route', () => {
+    it('should declare static routes before dynamic :id routes', () => {
       const prototypeMethods = Object.getOwnPropertyNames(
         DeliveryController.prototype,
       );
@@ -437,6 +483,9 @@ describe('DeliveryController', () => {
       );
       expect(prototypeMethods.indexOf('getSummary')).toBeLessThan(
         prototypeMethods.indexOf('findOne'),
+      );
+      expect(prototypeMethods.indexOf('bulkUpdateStatus')).toBeLessThan(
+        prototypeMethods.indexOf('update'),
       );
     });
   });

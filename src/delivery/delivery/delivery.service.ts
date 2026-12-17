@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  HttpException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -14,6 +15,7 @@ import {
 } from 'src/common/utils/date.util';
 import { PrismaService } from 'src/prisma/prisma.service';
 import { AdminDeliveryQueryDto } from '../dto/admin-delivery-query.dto';
+import { BulkUpdateDeliveryStatusDto } from '../dto/bulk-update-delivery-status.dto';
 import { CustomerDeliveryQueryDto } from '../dto/customer-delivery-query.dto';
 import { DeliverySummaryQueryDto } from '../dto/delivery-summary-query.dto';
 import { UpdateDeliveryDto } from '../dto/update-delivery.dto';
@@ -79,6 +81,30 @@ export interface DeliverySummary {
   totalDeliveries: number;
   totalQuantity: number;
   countsByStatus: Record<DeliveryStatus, number>;
+}
+
+export interface BulkDeliveryUpdateItemData {
+  id: string;
+  status: DeliveryStatus;
+}
+
+export type BulkDeliveryUpdateItemResult =
+  | {
+      deliveryId: string;
+      success: true;
+      data: BulkDeliveryUpdateItemData;
+    }
+  | {
+      deliveryId: string;
+      success: false;
+      message: string;
+    };
+
+export interface BulkUpdateDeliveryStatusResponse {
+  totalRequested: number;
+  succeeded: number;
+  failed: number;
+  results: BulkDeliveryUpdateItemResult[];
 }
 
 const ADMIN_DELIVERY_INCLUDE = {
@@ -297,38 +323,24 @@ export class DeliveryService {
         throw new NotFoundException(DELIVERY_MESSAGES.DELIVERY_NOT_FOUND);
       }
 
-      const data: Prisma.DeliveryUpdateManyMutationInput = {};
-
-      if (dto.notes !== undefined) {
-        data.notes = dto.notes;
-      }
-
       if (dto.status !== undefined) {
-        this.validateStatusTransition(existing.status, dto.status);
-        data.status = dto.status;
-
-        if (dto.status === DeliveryStatus.DELIVERED) {
-          data.deliveredAt = new Date();
-        }
-
-        const result = await tx.delivery.updateMany({
-          where: {
-            id,
-            status: existing.status,
-          },
-          data,
-        });
-
-        if (result.count === 0) {
-          throw new ConflictException(
-            DELIVERY_MESSAGES.DELIVERY_STATUS_CONFLICT,
-          );
-        }
+        await this.executeStatusTransitionUpdate(
+          tx,
+          id,
+          existing.status,
+          dto.status,
+          dto.notes,
+        );
 
         return tx.delivery.findUniqueOrThrow({
           where: { id },
           include: ADMIN_DELIVERY_INCLUDE,
         });
+      }
+
+      const data: Prisma.DeliveryUpdateManyMutationInput = {};
+      if (dto.notes !== undefined) {
+        data.notes = dto.notes;
       }
 
       return tx.delivery.update({
@@ -339,6 +351,126 @@ export class DeliveryService {
     });
 
     return this.mapAdminDelivery(updated);
+  }
+
+  async bulkUpdateStatus(
+    dto: BulkUpdateDeliveryStatusDto,
+  ): Promise<BulkUpdateDeliveryStatusResponse> {
+    if (new Set(dto.deliveryIds).size !== dto.deliveryIds.length) {
+      throw new BadRequestException(DELIVERY_MESSAGES.DUPLICATE_DELIVERY_IDS);
+    }
+
+    const existingDeliveries = await this.prisma.delivery.findMany({
+      where: {
+        id: {
+          in: dto.deliveryIds,
+        },
+      },
+      select: {
+        id: true,
+        status: true,
+      },
+    });
+
+    const existingById = new Map(
+      existingDeliveries.map((delivery) => [delivery.id, delivery]),
+    );
+
+    const results: BulkDeliveryUpdateItemResult[] = [];
+    let succeeded = 0;
+    let failed = 0;
+
+    for (const deliveryId of dto.deliveryIds) {
+      const existing = existingById.get(deliveryId);
+      if (!existing) {
+        failed++;
+        results.push({
+          deliveryId,
+          success: false,
+          message: DELIVERY_MESSAGES.DELIVERY_NOT_FOUND,
+        });
+        continue;
+      }
+
+      try {
+        this.validateStatusTransition(existing.status, dto.status);
+
+        const updated = await this.prisma.$transaction(async (tx) => {
+          await this.executeStatusTransitionUpdate(
+            tx,
+            deliveryId,
+            existing.status,
+            dto.status,
+            dto.notes,
+          );
+
+          return tx.delivery.findUniqueOrThrow({
+            where: { id: deliveryId },
+            select: {
+              id: true,
+              status: true,
+            },
+          });
+        });
+
+        succeeded++;
+        results.push({
+          deliveryId,
+          success: true,
+          data: {
+            id: updated.id,
+            status: updated.status,
+          },
+        });
+      } catch (error: unknown) {
+        failed++;
+        results.push({
+          deliveryId,
+          success: false,
+          message:
+            error instanceof HttpException
+              ? error.message
+              : 'Failed to update delivery status',
+        });
+      }
+    }
+
+    return {
+      totalRequested: dto.deliveryIds.length,
+      succeeded,
+      failed,
+      results,
+    };
+  }
+
+  private async executeStatusTransitionUpdate(
+    tx: Prisma.TransactionClient,
+    id: string,
+    currentStatus: DeliveryStatus,
+    nextStatus: DeliveryStatus,
+    notes?: string | null,
+  ): Promise<void> {
+    this.validateStatusTransition(currentStatus, nextStatus);
+
+    const data: Prisma.DeliveryUpdateManyMutationInput = {
+      status: nextStatus,
+      ...(nextStatus === DeliveryStatus.DELIVERED && {
+        deliveredAt: new Date(),
+      }),
+      ...(notes !== undefined && { notes }),
+    };
+
+    const result = await tx.delivery.updateMany({
+      where: {
+        id,
+        status: currentStatus,
+      },
+      data,
+    });
+
+    if (result.count === 0) {
+      throw new ConflictException(DELIVERY_MESSAGES.DELIVERY_STATUS_CONFLICT);
+    }
   }
 
   private validateStatusTransition(

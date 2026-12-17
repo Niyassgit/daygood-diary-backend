@@ -11,6 +11,7 @@ import { DELIVERY_MESSAGES } from 'src/common/constants/delivery.messages';
 import { PrismaService } from 'src/prisma/prisma.service';
 import { DeliveryService } from 'src/delivery/delivery/delivery.service';
 import { AdminDeliveryQueryDto } from 'src/delivery/dto/admin-delivery-query.dto';
+import { BulkUpdateDeliveryStatusDto } from 'src/delivery/dto/bulk-update-delivery-status.dto';
 import { CustomerDeliveryQueryDto } from 'src/delivery/dto/customer-delivery-query.dto';
 import { DeliverySummaryQueryDto } from 'src/delivery/dto/delivery-summary-query.dto';
 import { UpdateDeliveryDto } from 'src/delivery/dto/update-delivery.dto';
@@ -1480,6 +1481,371 @@ describe('DeliveryService', () => {
       expect(
         await validate(
           plainToInstance(DeliverySummaryQueryDto, { date: '2026-02-30' }),
+        ),
+      ).toHaveLength(1);
+    });
+  });
+
+  describe('bulkUpdateStatus', () => {
+    it('should update multiple eligible deliveries successfully with minimal safe response data', async () => {
+      prisma.delivery.findMany.mockResolvedValue([
+        { id: 'del-1', status: DeliveryStatus.PENDING },
+        { id: 'del-2', status: DeliveryStatus.PENDING },
+      ]);
+      prisma.delivery.updateMany.mockResolvedValue({ count: 1 });
+      prisma.delivery.findUniqueOrThrow
+        .mockResolvedValueOnce({
+          id: 'del-1',
+          status: DeliveryStatus.OUT_FOR_DELIVERY,
+        })
+        .mockResolvedValueOnce({
+          id: 'del-2',
+          status: DeliveryStatus.OUT_FOR_DELIVERY,
+        });
+
+      const result = await service.bulkUpdateStatus({
+        deliveryIds: ['del-1', 'del-2'],
+        status: DeliveryStatus.OUT_FOR_DELIVERY,
+        notes: "Assigned for today's delivery",
+      });
+
+      expect(prisma.delivery.findMany).toHaveBeenCalledWith({
+        where: { id: { in: ['del-1', 'del-2'] } },
+        select: { id: true, status: true },
+      });
+      expect(prisma.$transaction).toHaveBeenCalledTimes(2);
+      expect(prisma.delivery.updateMany).toHaveBeenNthCalledWith(1, {
+        where: { id: 'del-1', status: DeliveryStatus.PENDING },
+        data: {
+          status: DeliveryStatus.OUT_FOR_DELIVERY,
+          notes: "Assigned for today's delivery",
+        },
+      });
+      expect(prisma.delivery.updateMany).toHaveBeenNthCalledWith(2, {
+        where: { id: 'del-2', status: DeliveryStatus.PENDING },
+        data: {
+          status: DeliveryStatus.OUT_FOR_DELIVERY,
+          notes: "Assigned for today's delivery",
+        },
+      });
+      expect(result).toEqual({
+        totalRequested: 2,
+        succeeded: 2,
+        failed: 0,
+        results: [
+          {
+            deliveryId: 'del-1',
+            success: true,
+            data: { id: 'del-1', status: DeliveryStatus.OUT_FOR_DELIVERY },
+          },
+          {
+            deliveryId: 'del-2',
+            success: true,
+            data: { id: 'del-2', status: DeliveryStatus.OUT_FOR_DELIVERY },
+          },
+        ],
+      });
+    });
+
+    it('should support partial success across missing, invalid transition, same-status, terminal, and concurrent conflict items', async () => {
+      const fixedNow = new Date('2026-12-16T03:00:00.000Z');
+      jest.useFakeTimers().setSystemTime(fixedNow);
+
+      prisma.delivery.findMany.mockResolvedValue([
+        { id: 'del-ok', status: DeliveryStatus.OUT_FOR_DELIVERY },
+        { id: 'del-same', status: DeliveryStatus.DELIVERED },
+        { id: 'del-terminal', status: DeliveryStatus.CANCELLED },
+        { id: 'del-conflict', status: DeliveryStatus.PENDING },
+      ]);
+      prisma.delivery.updateMany
+        .mockResolvedValueOnce({ count: 1 })
+        .mockResolvedValueOnce({ count: 0 });
+      prisma.delivery.findUniqueOrThrow.mockResolvedValueOnce({
+        id: 'del-ok',
+        status: DeliveryStatus.DELIVERED,
+      });
+
+      const result = await service.bulkUpdateStatus({
+        deliveryIds: [
+          'del-ok',
+          'del-missing',
+          'del-same',
+          'del-terminal',
+          'del-conflict',
+        ],
+        status: DeliveryStatus.DELIVERED,
+      });
+
+      expect(result).toEqual({
+        totalRequested: 5,
+        succeeded: 1,
+        failed: 4,
+        results: [
+          {
+            deliveryId: 'del-ok',
+            success: true,
+            data: { id: 'del-ok', status: DeliveryStatus.DELIVERED },
+          },
+          {
+            deliveryId: 'del-missing',
+            success: false,
+            message: DELIVERY_MESSAGES.DELIVERY_NOT_FOUND,
+          },
+          {
+            deliveryId: 'del-same',
+            success: false,
+            message: DELIVERY_MESSAGES.DELIVERY_ALREADY_IN_STATUS,
+          },
+          {
+            deliveryId: 'del-terminal',
+            success: false,
+            message: DELIVERY_MESSAGES.CANNOT_UPDATE_TERMINAL_STATUS,
+          },
+          {
+            deliveryId: 'del-conflict',
+            success: false,
+            message: DELIVERY_MESSAGES.DELIVERY_STATUS_CONFLICT,
+          },
+        ],
+      });
+      expect(prisma.delivery.updateMany).toHaveBeenCalledTimes(2);
+      expect(prisma.delivery.findUniqueOrThrow).toHaveBeenCalledTimes(1);
+    });
+
+    it('should record invalid status transition (OUT_FOR_DELIVERY -> PENDING) as failure without updating', async () => {
+      prisma.delivery.findMany.mockResolvedValue([
+        { id: 'del-1', status: DeliveryStatus.OUT_FOR_DELIVERY },
+      ]);
+
+      const result = await service.bulkUpdateStatus({
+        deliveryIds: ['del-1'],
+        status: DeliveryStatus.PENDING,
+      });
+
+      expect(result).toEqual({
+        totalRequested: 1,
+        succeeded: 0,
+        failed: 1,
+        results: [
+          {
+            deliveryId: 'del-1',
+            success: false,
+            message: DELIVERY_MESSAGES.INVALID_STATUS_TRANSITION,
+          },
+        ],
+      });
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+      expect(prisma.delivery.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('should handle all deliveries failing cleanly', async () => {
+      prisma.delivery.findMany.mockResolvedValue([
+        { id: 'del-2', status: DeliveryStatus.MISSED },
+      ]);
+
+      const result = await service.bulkUpdateStatus({
+        deliveryIds: ['del-1', 'del-2'],
+        status: DeliveryStatus.CANCELLED,
+      });
+
+      expect(result).toEqual({
+        totalRequested: 2,
+        succeeded: 0,
+        failed: 2,
+        results: [
+          {
+            deliveryId: 'del-1',
+            success: false,
+            message: DELIVERY_MESSAGES.DELIVERY_NOT_FOUND,
+          },
+          {
+            deliveryId: 'del-2',
+            success: false,
+            message: DELIVERY_MESSAGES.CANNOT_UPDATE_TERMINAL_STATUS,
+          },
+        ],
+      });
+    });
+
+    it('should preserve existing notes when notes is omitted, set notes when string, and clear notes when null', async () => {
+      prisma.delivery.findMany.mockResolvedValue([
+        { id: 'del-1', status: DeliveryStatus.PENDING },
+      ]);
+      prisma.delivery.updateMany.mockResolvedValue({ count: 1 });
+      prisma.delivery.findUniqueOrThrow.mockResolvedValue({
+        id: 'del-1',
+        status: DeliveryStatus.OUT_FOR_DELIVERY,
+      });
+
+      // notes omitted
+      await service.bulkUpdateStatus({
+        deliveryIds: ['del-1'],
+        status: DeliveryStatus.OUT_FOR_DELIVERY,
+      });
+      expect(prisma.delivery.updateMany).toHaveBeenLastCalledWith({
+        where: { id: 'del-1', status: DeliveryStatus.PENDING },
+        data: { status: DeliveryStatus.OUT_FOR_DELIVERY },
+      });
+
+      // notes string
+      await service.bulkUpdateStatus({
+        deliveryIds: ['del-1'],
+        status: DeliveryStatus.OUT_FOR_DELIVERY,
+        notes: 'Batch dispatch',
+      });
+      expect(prisma.delivery.updateMany).toHaveBeenLastCalledWith({
+        where: { id: 'del-1', status: DeliveryStatus.PENDING },
+        data: {
+          status: DeliveryStatus.OUT_FOR_DELIVERY,
+          notes: 'Batch dispatch',
+        },
+      });
+
+      // notes null
+      await service.bulkUpdateStatus({
+        deliveryIds: ['del-1'],
+        status: DeliveryStatus.OUT_FOR_DELIVERY,
+        notes: null,
+      });
+      expect(prisma.delivery.updateMany).toHaveBeenLastCalledWith({
+        where: { id: 'del-1', status: DeliveryStatus.PENDING },
+        data: {
+          status: DeliveryStatus.OUT_FOR_DELIVERY,
+          notes: null,
+        },
+      });
+    });
+
+    it('should set deliveredAt when transitioning to DELIVERED and omit deliveredAt for other transitions', async () => {
+      const fixedNow = new Date('2026-12-16T04:00:00.000Z');
+      jest.useFakeTimers().setSystemTime(fixedNow);
+
+      prisma.delivery.findMany.mockResolvedValue([
+        { id: 'del-1', status: DeliveryStatus.OUT_FOR_DELIVERY },
+      ]);
+      prisma.delivery.updateMany.mockResolvedValue({ count: 1 });
+      prisma.delivery.findUniqueOrThrow.mockResolvedValue({
+        id: 'del-1',
+        status: DeliveryStatus.DELIVERED,
+      });
+
+      await service.bulkUpdateStatus({
+        deliveryIds: ['del-1'],
+        status: DeliveryStatus.DELIVERED,
+      });
+      expect(prisma.delivery.updateMany).toHaveBeenLastCalledWith({
+        where: { id: 'del-1', status: DeliveryStatus.OUT_FOR_DELIVERY },
+        data: {
+          status: DeliveryStatus.DELIVERED,
+          deliveredAt: fixedNow,
+        },
+      });
+
+      prisma.delivery.findUniqueOrThrow.mockResolvedValue({
+        id: 'del-1',
+        status: DeliveryStatus.CANCELLED,
+      });
+      await service.bulkUpdateStatus({
+        deliveryIds: ['del-1'],
+        status: DeliveryStatus.CANCELLED,
+      });
+      expect(prisma.delivery.updateMany).toHaveBeenLastCalledWith({
+        where: { id: 'del-1', status: DeliveryStatus.OUT_FOR_DELIVERY },
+        data: {
+          status: DeliveryStatus.CANCELLED,
+        },
+      });
+    });
+  });
+
+  describe('BulkUpdateDeliveryStatusDto validation', () => {
+    it('should accept valid deliveryIds, status, and optional string or null notes', async () => {
+      expect(
+        await validate(
+          plainToInstance(BulkUpdateDeliveryStatusDto, {
+            deliveryIds: ['del-1', 'del-2'],
+            status: DeliveryStatus.OUT_FOR_DELIVERY,
+            notes: "Assigned for today's delivery",
+          }),
+        ),
+      ).toHaveLength(0);
+
+      expect(
+        await validate(
+          plainToInstance(BulkUpdateDeliveryStatusDto, {
+            deliveryIds: ['del-1'],
+            status: DeliveryStatus.CANCELLED,
+            notes: null,
+          }),
+        ),
+      ).toHaveLength(0);
+    });
+
+    it('should reject empty deliveryIds, duplicate IDs, more than 100 IDs, empty string IDs, invalid status, and overlong notes', async () => {
+      // empty body
+      expect(
+        (await validate(plainToInstance(BulkUpdateDeliveryStatusDto, {})))
+          .length,
+      ).toBeGreaterThanOrEqual(2);
+
+      // empty array
+      expect(
+        await validate(
+          plainToInstance(BulkUpdateDeliveryStatusDto, {
+            deliveryIds: [],
+            status: DeliveryStatus.DELIVERED,
+          }),
+        ),
+      ).toHaveLength(1);
+
+      // duplicate IDs (including whitespace-trimmed duplicates)
+      expect(
+        await validate(
+          plainToInstance(BulkUpdateDeliveryStatusDto, {
+            deliveryIds: ['del-1', ' del-1 '],
+            status: DeliveryStatus.DELIVERED,
+          }),
+        ),
+      ).toHaveLength(1);
+
+      // more than 100 IDs
+      expect(
+        await validate(
+          plainToInstance(BulkUpdateDeliveryStatusDto, {
+            deliveryIds: Array.from({ length: 101 }, (_, i) => `del-${i}`),
+            status: DeliveryStatus.DELIVERED,
+          }),
+        ),
+      ).toHaveLength(1);
+
+      // empty / whitespace string ID
+      expect(
+        await validate(
+          plainToInstance(BulkUpdateDeliveryStatusDto, {
+            deliveryIds: ['del-1', '   '],
+            status: DeliveryStatus.DELIVERED,
+          }),
+        ),
+      ).toHaveLength(1);
+
+      // invalid status
+      expect(
+        await validate(
+          plainToInstance(BulkUpdateDeliveryStatusDto, {
+            deliveryIds: ['del-1'],
+            status: 'UNKNOWN',
+          }),
+        ),
+      ).toHaveLength(1);
+
+      // notes > 500 chars
+      expect(
+        await validate(
+          plainToInstance(BulkUpdateDeliveryStatusDto, {
+            deliveryIds: ['del-1'],
+            status: DeliveryStatus.DELIVERED,
+            notes: 'a'.repeat(501),
+          }),
         ),
       ).toHaveLength(1);
     });
